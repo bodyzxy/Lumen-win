@@ -796,8 +796,8 @@ void main() {
   float w = (1.0 - smoothstep2(r0, u_radius, dist)) * u_opacity;
   vec2 deltaPx = (u_source - u_target) * u_refSize;
   vec2 srcUV = clamp(v_uv + vec2(deltaPx.x, -deltaPx.y) / u_texSize, vec2(0.0), vec2(1.0));
-  vec3 patch = texture(u_src, srcUV).rgb;
-  outColor = vec4(mix(base, patch, w), 1.0);
+  vec3 srcPatch = texture(u_src, srcUV).rgb;
+  outColor = vec4(mix(base, srcPatch, w), 1.0);
 }`
 
 /** 图层蒙版混合（线性 / 径向 / 亮度范围 / 色彩范围 / 画笔） */
