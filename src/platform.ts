@@ -2,6 +2,7 @@
 // 在 Tauri 里走 Rust 命令；在普通浏览器里（开发调试时）退回到 <input type=file> 和下载链接。
 
 import { L } from './i18n'
+import type { ExifInfo } from './model/types'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
@@ -180,7 +181,10 @@ export interface RawImage {
  * 解码相机 RAW：Rust 端冲洗一次，按要的几个尺寸（长边上限，0 = 原尺寸）一起返回。
  * full 是原图尺寸（已按拍摄方向转正）。
  */
-export async function decodeRaw(f: PickedFile, sizes: number[]): Promise<{ full: { width: number; height: number }; images: RawImage[] }> {
+export async function decodeRaw(
+  f: PickedFile,
+  sizes: number[],
+): Promise<{ full: { width: number; height: number }; images: RawImage[]; exif: ExifInfo }> {
   if (!isTauri || !f.path) throw new Error(L('RAW 需要在桌面版里打开', 'RAW files need the desktop app'))
   const { invoke } = await core()
   const buf = await invoke<ArrayBuffer>('raw_decode', { path: f.path, sizes: sizes.map((n) => Math.max(0, Math.round(n))) })
@@ -199,7 +203,22 @@ export async function decodeRaw(f: PickedFile, sizes: number[]): Promise<{ full:
     off += n * 2
     images.push({ width, height, data })
   }
-  return { full, images }
+  let exif: ExifInfo = { camera: '', lens: '', details: '' }
+  if (off + 4 <= buf.byteLength) {
+    const metaLen = dv.getUint32(off, true)
+    off += 4
+    if (metaLen > 0 && off + metaLen <= buf.byteLength) {
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off, metaLen)))
+        exif = {
+          camera: typeof parsed?.camera === 'string' ? parsed.camera : '',
+          lens: typeof parsed?.lens === 'string' ? parsed.lens : '',
+          details: typeof parsed?.details === 'string' ? parsed.details : '',
+        }
+      } catch {}
+    }
+  }
+  return { full, images, exif }
 }
 
 /** 拖放：Tauri 里用窗口事件（拿到磁盘路径），浏览器里用 HTML5 拖放 */

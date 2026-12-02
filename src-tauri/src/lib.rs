@@ -72,7 +72,7 @@ async fn raw_decode(path: String, sizes: Vec<u32>) -> Result<Response, String> {
     blocking(move || {
         let dev = raw::develop(std::path::Path::new(&path))?;
         let images: Vec<_> = sizes.iter().map(|s| raw::downscale(&dev, *s as usize)).collect();
-        Ok(Response::new(raw::encode((dev.width, dev.height), &images)))
+        Ok(Response::new(raw::encode((dev.width, dev.height), &images, &dev.exif)))
     })
     .await
 }

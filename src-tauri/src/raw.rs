@@ -9,6 +9,7 @@ use std::path::Path;
 use half::f16;
 use rawler::decoders::Orientation;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use serde::Serialize;
 
 /// RAW 文件的扩展名（打开对话框、拖放时用来识别）
 pub const RAW_EXTENSIONS: &[&str] = &[
@@ -16,11 +17,20 @@ pub const RAW_EXTENSIONS: &[&str] = &[
     "mrw", "erf", "kdc", "dcr", "x3f",
 ];
 
+/// 从 RAW 文件提取的 EXIF 信息（和前端 ExifInfo 结构一致）
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RawExif {
+    pub camera: String,
+    pub lens: String,
+    pub details: String,
+}
+
 /// 冲洗后的整张图：线性 sRGB，RGB 交错存放
 pub struct Developed {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<f32>,
+    pub exif: RawExif,
 }
 
 /// 相机直出那样的“基础提亮”：RAW 的线性数据直接显示会偏暗、偏平。
@@ -54,6 +64,9 @@ fn boost(x: f32) -> f32 {
 pub fn develop(path: &Path) -> Result<Developed, String> {
     let raw = rawler::decode_file(path).map_err(|e| e.to_string())?;
     let orientation = raw.orientation;
+    let fallback_make = if !raw.clean_make.is_empty() { raw.clean_make.clone() } else { raw.make.clone() };
+    let fallback_model = if !raw.clean_model.is_empty() { raw.clean_model.clone() } else { raw.model.clone() };
+    let exif = extract_exif(path, &fallback_make, &fallback_model);
     let dev = RawDevelop::new_with(&[
         ProcessingStep::Rescale,
         ProcessingStep::Demosaic,
@@ -98,7 +111,7 @@ pub fn develop(path: &Path) -> Result<Developed, String> {
             table[i] + (table[(i + 1).min(N)] - table[i]) * t
         };
     }
-    Ok(orient(Developed { width: w, height: h, rgb }, orientation))
+    Ok(orient(Developed { width: w, height: h, rgb, exif }, orientation))
 }
 
 /// 按拍摄时的方向转正（先翻转，再转置）
@@ -120,7 +133,7 @@ fn orient(img: Developed, o: Orientation) -> Developed {
             out[di..di + 3].copy_from_slice(&img.rgb[si..si + 3]);
         }
     }
-    Developed { width: nw, height: nh, rgb: out }
+    Developed { width: nw, height: nh, rgb: out, exif: img.exif }
 }
 
 /// 缩小到长边不超过 max_side（面积平均，不会出现摩尔纹）。max_side 为 0 表示原尺寸
@@ -162,10 +175,11 @@ pub fn downscale(img: &Developed, max_side: usize) -> (usize, usize, Vec<f32>) {
     (nw, nh, out)
 }
 
-/// 打包给网页：[原图宽 u32][原图高 u32][张数 u32]，然后每张 [宽 u32][高 u32][RGB 半精度浮点 …]（全部小端）
-pub fn encode(full: (usize, usize), images: &[(usize, usize, Vec<f32>)]) -> Vec<u8> {
+/// 打包给网页：[原图宽 u32][原图高 u32][张数 u32]，然后每张 [宽 u32][高 u32][RGB 半精度浮点 …]，末尾附带 [exif_json_len u32][exif_json UTF-8]（全部小端）
+pub fn encode(full: (usize, usize), images: &[(usize, usize, Vec<f32>)], exif: &RawExif) -> Vec<u8> {
+    let exif_json = serde_json::to_vec(exif).unwrap_or_else(|_| b"{}".to_vec());
     let total: usize = images.iter().map(|(_, _, d)| 8 + d.len() * 2).sum();
-    let mut out = Vec::with_capacity(12 + total);
+    let mut out = Vec::with_capacity(12 + total + 4 + exif_json.len());
     out.extend_from_slice(&(full.0 as u32).to_le_bytes());
     out.extend_from_slice(&(full.1 as u32).to_le_bytes());
     out.extend_from_slice(&(images.len() as u32).to_le_bytes());
@@ -176,5 +190,182 @@ pub fn encode(full: (usize, usize), images: &[(usize, usize, Vec<f32>)]) -> Vec<
             out.extend_from_slice(&f16::from_f32(*v).to_bits().to_le_bytes());
         }
     }
+    out.extend_from_slice(&(exif_json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&exif_json);
     out
+}
+
+// MARK: - RAW EXIF 解析（支持 ARW/NEF/CR2/DNG/ORF/RW2 等 TIFF 容器，以及 RAF/CR3 内嵌块）
+
+#[derive(Default)]
+struct ParsedTags {
+    make: String,
+    model: String,
+    lens: String,
+    focal: f64,
+    fnum: f64,
+    exp: f64,
+    iso: u32,
+}
+
+fn u16_at(b: &[u8], off: usize, le: bool) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+}
+
+fn u32_at(b: &[u8], off: usize, le: bool) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(if le {
+        u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+    } else {
+        u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+    })
+}
+
+fn ascii_at(b: &[u8], off: usize, count: usize) -> String {
+    let end = off.saturating_add(count).min(b.len());
+    if off >= end {
+        return String::new();
+    }
+    let slice = &b[off..end];
+    let nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..nul]).trim().to_string()
+}
+
+fn rational_at(b: &[u8], off: usize, le: bool) -> f64 {
+    let Some(num) = u32_at(b, off, le) else { return 0.0 };
+    let Some(den) = u32_at(b, off + 4, le) else { return 0.0 };
+    if den > 0 { num as f64 / den as f64 } else { 0.0 }
+}
+
+fn read_ifd(block: &[u8], ifd_off: usize, le: bool, tags: &mut ParsedTags) -> Option<usize> {
+    let count = u16_at(block, ifd_off, le)? as usize;
+    let count = count.min(256);
+    let mut exif_ifd = None;
+    for i in 0..count {
+        let e = ifd_off + 2 + i * 12;
+        if e + 12 > block.len() {
+            break;
+        }
+        let tag = u16_at(block, e, le)?;
+        let ty = u16_at(block, e + 2, le)?;
+        let cnt = u32_at(block, e + 4, le)? as usize;
+        let val_off = e + 8;
+        let data_off = if (ty == 2 && cnt > 4) || ty == 5 || ty == 10 {
+            u32_at(block, val_off, le).unwrap_or(0) as usize
+        } else {
+            val_off
+        };
+        match tag {
+            0x010f if ty == 2 && tags.make.is_empty() => tags.make = ascii_at(block, data_off, cnt),
+            0x0110 if ty == 2 && tags.model.is_empty() => tags.model = ascii_at(block, data_off, cnt),
+            0xa434 if ty == 2 && tags.lens.is_empty() => tags.lens = ascii_at(block, data_off, cnt),
+            0x8769 => {
+                if let Some(p) = u32_at(block, val_off, le) {
+                    if p > 0 {
+                        exif_ifd = Some(p as usize);
+                    }
+                }
+            }
+            0x920a if ty == 5 && tags.focal == 0.0 => tags.focal = rational_at(block, data_off, le),
+            0x829d if ty == 5 && tags.fnum == 0.0 => tags.fnum = rational_at(block, data_off, le),
+            0x829a if ty == 5 && tags.exp == 0.0 => tags.exp = rational_at(block, data_off, le),
+            0x8827 if tags.iso == 0 => {
+                if ty == 3 {
+                    let off = if cnt > 2 { u32_at(block, val_off, le).unwrap_or(0) as usize } else { val_off };
+                    tags.iso = u16_at(block, off, le).unwrap_or(0) as u32;
+                } else if ty == 4 {
+                    let off = if cnt > 1 { u32_at(block, val_off, le).unwrap_or(0) as usize } else { val_off };
+                    tags.iso = u32_at(block, off, le).unwrap_or(0);
+                }
+            }
+            0x8833 if tags.iso == 0 && ty == 4 && cnt == 1 => {
+                tags.iso = u32_at(block, val_off, le).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    exif_ifd
+}
+
+fn parse_tiff_block(block: &[u8], tags: &mut ParsedTags) -> bool {
+    if block.len() < 8 {
+        return false;
+    }
+    let le = match &block[0..4] {
+        b"II\x2A\x00" | b"IIRO" | b"IIRS" | b"II\x55\x00" => true,
+        b"MM\x00\x2A" => false,
+        _ => return false,
+    };
+    let Some(ifd0) = u32_at(block, 4, le).map(|v| v as usize) else {
+        return false;
+    };
+    if ifd0 == 0 || ifd0 >= block.len() {
+        return false;
+    }
+    if let Some(exif_off) = read_ifd(block, ifd0, le, tags) {
+        if exif_off != ifd0 && exif_off < block.len() {
+            let _ = read_ifd(block, exif_off, le, tags);
+        }
+    }
+    true
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_exif(path: &Path, fallback_make: &str, fallback_model: &str) -> RawExif {
+    let mut tags = ParsedTags::default();
+    if let Ok(bytes) = std::fs::read(path) {
+        if !parse_tiff_block(&bytes, &mut tags) {
+            let scan_len = bytes.len().min(8 * 1024 * 1024);
+            let head = &bytes[..scan_len];
+            if let Some(pos) = find_subslice(head, b"Exif\0\0") {
+                let _ = parse_tiff_block(&bytes[pos + 6..], &mut tags);
+            } else {
+                if let Some(pos) = find_subslice(head, b"CMT1") {
+                    let _ = parse_tiff_block(&bytes[pos + 4..], &mut tags);
+                }
+                if let Some(pos) = find_subslice(head, b"CMT2") {
+                    let _ = parse_tiff_block(&bytes[pos + 4..], &mut tags);
+                }
+            }
+        }
+    }
+
+    let camera = if !tags.model.is_empty() {
+        tags.model
+    } else if !fallback_model.is_empty() {
+        fallback_model.to_string()
+    } else if !tags.make.is_empty() {
+        tags.make
+    } else {
+        fallback_make.to_string()
+    };
+
+    let mut parts: Vec<String> = Vec::new();
+    if tags.focal > 0.0 {
+        parts.push(format!("{}mm", tags.focal.round() as i64));
+    }
+    if tags.fnum > 0.0 {
+        parts.push(format!("f/{:.1}", tags.fnum));
+    }
+    if tags.exp > 0.0 {
+        if tags.exp >= 1.0 {
+            parts.push(format!("{:.1}s", tags.exp));
+        } else {
+            let denom = (1.0 / tags.exp).round().max(1.0) as i64;
+            parts.push(format!("1/{denom}s"));
+        }
+    }
+    if tags.iso > 0 {
+        parts.push(format!("ISO {}", tags.iso));
+    }
+
+    RawExif {
+        camera,
+        lens: tags.lens,
+        details: parts.join("  ·  "),
+    }
 }

@@ -10,7 +10,7 @@ import * as P from '../platform'
 import { lutLibrary, USER_LUT_PREFIX, UserLutEntry, userLutIdFromPath, userLutPath } from './luts'
 import { builtInPresets, BuiltInPreset } from './presets'
 import {
-  AdjustmentLayer, adjustmentSummary, clone, cropIsIdentity, deepEqual, defaultBasic, defaultCrop, defaultState, EditState, kindTitle,
+  AdjustmentLayer, adjustmentSummary, clone, cropIsIdentity, deepEqual, defaultBasic, defaultCrop, defaultState, EditState, ExifInfo, kindTitle,
   LayerKind, newLayer, normalizeState, RGBColor, stateIsDefault, uuid,
 } from './types'
 
@@ -82,6 +82,8 @@ class PhotoSession {
     /** 缩略图源（长边 ≤ 280） */
     public thumbSource: Source,
     public thumbSize: { w: number; h: number },
+    /** 每张照片各自绑定的 EXIF（打开时即提取，确保混传 RAW 与普通图片时互不混淆） */
+    public exif: ExifInfo = { camera: '', lens: '', details: '' },
   ) {}
 
   get name() {
@@ -243,10 +245,12 @@ export class EditDocument {
         const full = await P.decodeImage(f, bytes)
         const original = await downscale(full, PREVIEW_SIDE)
         const thumbBmp = await downscale(original, THUMB_SOURCE_SIDE)
+        const exif = parseExif(bytes)
         const s = new PhotoSession(
           f, bytes, full.width, full.height,
           this.renderer.upload(original), original,
           this.renderer.upload(thumbBmp), { w: thumbBmp.width, h: thumbBmp.height },
+          exif,
         )
         s.thumbnail = await downscale(original, 160)
         full.close()
@@ -280,17 +284,17 @@ export class EditDocument {
     return loaded.map((s) => s.id)
   }
 
-  /** 打开一张 RAW：Rust 端冲洗一次，同时拿到预览（2200）和缩略图源（280）两种尺寸 */
+  /** 打开一张 RAW：Rust 端冲洗一次，同时拿到预览（2200）、缩略图源（280）和该 RAW 文件自身的 EXIF */
   private async openRaw(f: P.PickedFile): Promise<PhotoSession> {
     const r = this.renderer!
-    const { full, images } = await P.decodeRaw(f, [PREVIEW_SIDE, THUMB_SOURCE_SIDE])
+    const { full, images, exif } = await P.decodeRaw(f, [PREVIEW_SIDE, THUMB_SOURCE_SIDE])
     const [pv, th] = images
     const preview = r.uploadHalfRGB(pv.data, pv.width, pv.height)
     const thumbSource = r.uploadHalfRGB(th.data, th.width, th.height)
     // “原图”就是不加任何调整的冲洗结果（左右对比、按住看原图、白平衡吸管都用它）
     const neutral = defaultState()
     const original = r.renderBitmap(preview, neutral, { refWidth: pv.width, refHeight: pv.height, originX: 0, originY: 0, outWidth: pv.width, outHeight: pv.height })
-    const s = new PhotoSession(f, new Uint8Array(0), full.width, full.height, preview, original, thumbSource, { w: th.width, h: th.height })
+    const s = new PhotoSession(f, new Uint8Array(0), full.width, full.height, preview, original, thumbSource, { w: th.width, h: th.height }, exif)
     s.raw = true
     const k = Math.min(1, 160 / Math.max(th.width, th.height))
     s.thumbnail = r.renderBitmap(thumbSource, neutral, {
@@ -1416,7 +1420,7 @@ export class EditDocument {
       canvas.getContext('2d')!.putImageData(new ImageData(out as Uint8ClampedArray<ArrayBuffer>, W, H), 0, 0)
       let finalCanvas = cropIsIdentity(snapshot.crop) ? canvas : cropCanvas(canvas, snapshot.crop)
       if (includeExifFrame) {
-        finalCanvas = addExifFrame(finalCanvas, parseExif(s.bytes))
+        finalCanvas = addExifFrame(finalCanvas, s.exif)
       }
       const type = format === 'JPEG' ? 'image/jpeg' : format === 'WEBP' ? 'image/webp' : 'image/png'
       const blob = await finalCanvas.convertToBlob({ type, quality })

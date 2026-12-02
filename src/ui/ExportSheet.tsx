@@ -39,8 +39,9 @@ function ExportCard() {
   const sizes: [string, number | null][] = [[L('原尺寸', 'Original'), null], ['3840', 3840], ['2048', 2048], ['1080', 1080]]
 
   const runExport = () => {
-    if (batchAll && filmCount > 1) doc.exportAll(format, quality / 100, sizes[sizeOption][1], includeExifFrame)
-    else doc.export(format, quality / 100, sizes[sizeOption][1], includeExifFrame)
+    const exifFrame = includeExifFrame && format !== 'TIFF'
+    if (batchAll && filmCount > 1) doc.exportAll(format, quality / 100, sizes[sizeOption][1], exifFrame)
+    else doc.export(format, quality / 100, sizes[sizeOption][1], exifFrame)
   }
 
   useEffect(() => {
@@ -105,9 +106,24 @@ function ExportCard() {
           />
         </div>
       )}
-      <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 22px 14px 22px', cursor: 'pointer', fontSize: 11.5, color: 'var(--text2)' }}>
-        <input type="checkbox" checked={includeExifFrame} onChange={(e) => setIncludeExifFrame(e.target.checked)} />
-        <span>{L('EXIF 白边水印（相机型号 · 光圈 · 快门 · ISO）', 'EXIF Gallery Frame (Camera · Aperture · Shutter · ISO)')}</span>
+      <label
+        style={{
+          display: 'flex', alignItems: 'center', gap: 8, padding: '0 22px 14px 22px',
+          cursor: format === 'TIFF' ? 'default' : 'pointer',
+          fontSize: 11.5, color: format === 'TIFF' ? 'var(--text3)' : 'var(--text2)',
+          opacity: format === 'TIFF' ? 0.6 : 1,
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={includeExifFrame && format !== 'TIFF'}
+          disabled={format === 'TIFF'}
+          onChange={(e) => setIncludeExifFrame(e.target.checked)}
+        />
+        <span>
+          {L('EXIF 白边水印（相机型号 · 光圈 · 快门 · ISO）', 'EXIF Gallery Frame (Camera · Aperture · Shutter · ISO)')}
+          {format === 'TIFF' && L(' · 16 位 TIFF 不支持', ' · N/A for 16-bit TIFF')}
+        </span>
       </label>
       <div className="hairline-h" />
       <div style={{ display: 'flex', alignItems: 'center', padding: 18 }}>
