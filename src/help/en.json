@@ -728,5 +728,10 @@
 "what": "How bright things that were magentas become in the black-and-white image.",
 "up": "Magentas turn lighter and whiter.",
 "down": "Magentas turn darker and blacker."
+},
+"filmLuts": {
+"title": "Film LUT Library",
+"what": "Import your own 3D .cube film looks (such as Fuji Classic Neg, Provia, or Kodak Portra 400), preview live thumbnails on the active photo, and apply in one click.",
+"tip": "Clicking applies or swaps a film LUT layer while keeping your Basic exposure, white balance, and crop. Right-click to rename, delete, or reset everything before applying. Works with standard sRGB / Rec.709 3D .cube LUTs."
 }
 }

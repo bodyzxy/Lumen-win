@@ -57,6 +57,8 @@ export class Renderer {
   private pool: Tex[] = []
   private tableTex: WebGLTexture
   private lutTex = new Map<string, WebGLTexture>()
+  private lutLastUsed = new Map<string, number>()
+  private lutUseSeq = 0
   private emptyLut: WebGLTexture
   private brushMaskTex: WebGLTexture
   luts = new Map<string, CubeLUT>()
@@ -267,6 +269,31 @@ export class Renderer {
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, n, n, n, 0, gl.RGBA, gl.FLOAT, rgba)
     this.setLinear(gl.TEXTURE_3D)
     this.lutTex.set(path, tex)
+    this.lutLastUsed.set(path, ++this.lutUseSeq)
+  }
+
+  hasLUT(path: string): boolean {
+    return this.luts.has(path) && this.lutTex.has(path)
+  }
+
+  unloadLUT(path: string) {
+    const old = this.lutTex.get(path)
+    if (old) this.gl.deleteTexture(old)
+    this.lutTex.delete(path)
+    this.luts.delete(path)
+    this.lutLastUsed.delete(path)
+  }
+
+  /** 清理缩略图批量渲染后多余的 3D LUT 纹理，保留活跃会话正在使用的 LUT */
+  trimLUTs(keep: Set<string>, maxCached = 24) {
+    if (this.lutTex.size <= maxCached) return
+    const evictable = [...this.lutTex.keys()]
+      .filter((k) => !keep.has(k))
+      .sort((a, b) => (this.lutLastUsed.get(a) ?? 0) - (this.lutLastUsed.get(b) ?? 0))
+    const needDrop = this.lutTex.size - maxCached
+    for (let i = 0; i < Math.min(needDrop, evictable.length); i++) {
+      this.unloadLUT(evictable[i])
+    }
   }
 
   // MARK: 模糊
@@ -489,6 +516,7 @@ export class Renderer {
         const cube = path ? this.luts.get(path) : undefined
         const tex = path ? this.lutTex.get(path) : undefined
         if (cube && tex) {
+          this.lutLastUsed.set(path!, ++this.lutUseSeq)
           p.set([P.lut.intensity, cube.size, ...cube.domainMin, ...cube.domainMax, 1])
           this.bindTex(3, tex, gl.TEXTURE_3D)
         }

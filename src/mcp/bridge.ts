@@ -2,6 +2,7 @@ import { colorStatsOf, histogramOf, pixelsOf, sampleColor } from '../engine/anal
 import { neutralizingWhiteBalance } from '../engine/colormath'
 import { L } from '../i18n'
 import { doc, ExportFormat } from '../model/doc'
+import { lutLibrary, userLutPath } from '../model/luts'
 import { builtInPresets } from '../model/presets'
 import {
   blendModes, defaultBasic, EditState, hexString, LayerBlendMode, LayerKind, MaskKind, maskKinds, newLayer, normalizeState, SpotPatch, uuid,
@@ -299,8 +300,30 @@ async function dispatch(method: string, params: Record<string, any>): Promise<an
       return { ok: true, layers_count: doc.state.layers.length }
     }
 
+    case 'list_luts': {
+      const list = await lutLibrary.ensureLoaded()
+      return {
+        luts: list.map((e) => ({
+          id: e.id,
+          name: e.name,
+          size: e.size,
+          file_name: e.fileName,
+          path: userLutPath(e.id),
+        })),
+      }
+    }
+
     case 'apply_preset': {
       requireImage()
+      if (typeof params.lut_id === 'string' || typeof params.lut_name === 'string') {
+        const list = await lutLibrary.ensureLoaded()
+        const entry = typeof params.lut_id === 'string'
+          ? list.find((e) => e.id === params.lut_id)
+          : list.find((e) => e.name.toLowerCase() === String(params.lut_name).toLowerCase())
+        if (!entry) throw new Error('Film LUT not found in library')
+        await doc.applyUserLut(entry, params.reset_all === true ? 'resetAll' : 'layer')
+        return { lut_id: entry.id, name: entry.name, state: doc.state }
+      }
       if (typeof params.preset_key === 'string') {
         const preset = builtInPresets().find((p) => p.key === params.preset_key)
         if (!preset) throw new Error('Unknown preset_key')
@@ -316,7 +339,7 @@ async function dispatch(method: string, params: Record<string, any>): Promise<an
         doc.showToast(`AI · ${L('已套用预设', 'Preset applied')}`)
         return { preset_path: params.preset_path, state: doc.state }
       }
-      throw new Error("Specify 'preset_key' or 'preset_path'")
+      throw new Error("Specify 'preset_key', 'preset_path', 'lut_id', or 'lut_name'")
     }
 
     case 'sync_adjustments': {

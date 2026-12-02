@@ -7,6 +7,7 @@ import { neutralizingWhiteBalance, parseCube, writeCube } from '../engine/colorm
 import { Renderer, Source } from '../engine/renderer'
 import { L } from '../i18n'
 import * as P from '../platform'
+import { lutLibrary, USER_LUT_PREFIX, UserLutEntry, userLutIdFromPath, userLutPath } from './luts'
 import { builtInPresets, BuiltInPreset } from './presets'
 import {
   AdjustmentLayer, adjustmentSummary, clone, cropIsIdentity, deepEqual, defaultBasic, defaultCrop, defaultState, EditState, kindTitle,
@@ -63,6 +64,7 @@ class PhotoSession {
   thumbnail: ImageBitmap | null = null
   histogram: Histogram | null = null
   presetThumbs: Record<string, ImageBitmap> = {}
+  thumbGen = 0
   detailSource: Source | null = null
   detailSize = { w: 0, h: 0 }
   detailLoading: Promise<void> | null = null
@@ -173,6 +175,7 @@ export class EditDocument {
       this.error = String(e?.message ?? e)
       console.error(e)
     }
+    void lutLibrary.ensureLoaded()
   }
 
   // MARK: 订阅
@@ -358,7 +361,7 @@ export class EditDocument {
     this.selectedLayerID = s.selectedLayerID
     this.updateUndoFlags(false)
     this.renderNow(isNew)
-    if (Object.keys(s.presetThumbs).length === 0) this.renderPresetThumbnails(s)
+    this.renderPresetThumbnails(s)
     this.emit()
   }
 
@@ -370,6 +373,7 @@ export class EditDocument {
     this.renderer?.dispose(s.preview)
     this.renderer?.dispose(s.thumbSource)
     this.renderer?.dispose(s.detailSource)
+    Object.values(s.presetThumbs).forEach((b) => b.close())
     this.refreshFilmstrip()
     if (this.applyBanner?.kind === 'offer' && this.applyBanner.sourceID === id) this.dismissBanner()
     if (!wasActive) return this.emit()
@@ -413,26 +417,91 @@ export class EditDocument {
     this.emit()
   }
 
+  private activeLutPaths(): Set<string> {
+    const keep = new Set<string>()
+    for (const l of this.state.layers) {
+      if (l.kind === 'lut' && l.params.lut.path) keep.add(l.params.lut.path)
+    }
+    for (const s of this.sessions) {
+      for (const l of s.state.layers) {
+        if (l.kind === 'lut' && l.params.lut.path) keep.add(l.params.lut.path)
+      }
+    }
+    return keep
+  }
+
   private renderPresetThumbnails(s: PhotoSession) {
     const r = this.renderer
     if (!r) return
-    // 分几帧做，不要卡住第一次显影
+    const gen = ++s.thumbGen
     const presets = builtInPresets()
-    let i = 0
-    const next = () => {
-      if (!this.sessions.includes(s) || i >= presets.length) return
-      const p = presets[i++]
-      s.presetThumbs = {
-        ...s.presetThumbs,
-        [p.key]: r.renderBitmap(s.thumbSource, p.state, { refWidth: s.thumbSize.w, refHeight: s.thumbSize.h, originX: 0, originY: 0, outWidth: s.thumbSize.w, outHeight: s.thumbSize.h }),
-      }
-      if (this.activeID === s.id) {
-        this.presetThumbnails = s.presetThumbs
-        this.emit()
-      }
-      setTimeout(next, 30)
+    const tasks: Array<{ key: string; render: () => Promise<ImageBitmap | null> }> = []
+    for (const p of presets) {
+      if (s.presetThumbs[p.key]) continue
+      tasks.push({
+        key: p.key,
+        render: async () =>
+          r.renderBitmap(s.thumbSource, p.state, {
+            refWidth: s.thumbSize.w, refHeight: s.thumbSize.h, originX: 0, originY: 0, outWidth: s.thumbSize.w, outHeight: s.thumbSize.h,
+          }),
+      })
     }
-    setTimeout(next, 120)
+
+    const startUserLuts = async () => {
+      const entries = await lutLibrary.ensureLoaded()
+      if (s.thumbGen !== gen || !this.sessions.includes(s)) return
+      for (const entry of entries) {
+        const key = userLutPath(entry.id)
+        if (s.presetThumbs[key]) continue
+        tasks.push({
+          key,
+          render: async () => {
+            try {
+              await this.ensureLUTPathLoaded(key)
+              if (s.thumbGen !== gen || !this.sessions.includes(s)) return null
+              const st = defaultState()
+              const layer = newLayer('lut')
+              layer.params.lut = { path: key, displayName: entry.name, intensity: 100 }
+              st.layers = [layer]
+              return r.renderBitmap(s.thumbSource, st, {
+                refWidth: s.thumbSize.w, refHeight: s.thumbSize.h, originX: 0, originY: 0, outWidth: s.thumbSize.w, outHeight: s.thumbSize.h,
+              })
+            } catch {
+              return null
+            }
+          },
+        })
+      }
+
+      let i = 0
+      const next = async () => {
+        if (s.thumbGen !== gen || !this.sessions.includes(s)) return
+        if (i >= tasks.length) {
+          r.trimLUTs(this.activeLutPaths())
+          return
+        }
+        const task = tasks[i++]
+        if (!s.presetThumbs[task.key]) {
+          const bmp = await task.render()
+          if (s.thumbGen !== gen || !this.sessions.includes(s)) {
+            bmp?.close()
+            return
+          }
+          if (bmp) {
+            s.presetThumbs = { ...s.presetThumbs, [task.key]: bmp }
+            if (this.activeID === s.id) {
+              this.presetThumbnails = s.presetThumbs
+              this.emit()
+            }
+          }
+        }
+        setTimeout(() => void next(), 24)
+      }
+      void next()
+    }
+
+    // 分几帧做，不要卡住第一次显影
+    setTimeout(() => void startUserLuts(), 120)
   }
 
   // MARK: - 沿用 / 拷贝 / 粘贴调整
@@ -942,7 +1011,7 @@ export class EditDocument {
     }
   }
 
-  // MARK: - LUT 文件
+  // MARK: - LUT 文件与胶片 LUT 库
 
   async chooseLUT(id: string) {
     const f = await P.pickFile(['cube'], L('选择一个 .cube 格式的 LUT 文件', 'Choose a .cube LUT file'))
@@ -953,22 +1022,175 @@ export class EditDocument {
       this.renderer?.setLUT(key, cube)
       const name = P.baseName(f.name)
       this.updateLayer(id, (l) => ({ ...l, name, params: { ...l.params, lut: { ...l.params.lut, path: key, displayName: name } } }))
-    } catch {
-      this.showToast(L('这个 LUT 文件读不了，请确认是 3D .cube 格式', "Couldn't read this LUT. Make sure it's a 3D .cube file"))
+    } catch (e: any) {
+      const msg = e?.message === 'unsupported1D'
+        ? L('暂不支持 1D .cube LUT，请选择 3D .cube 文件', '1D .cube LUTs are not supported yet — please choose a 3D .cube file')
+        : L('这个 LUT 文件读不了，请确认是 3D .cube 格式', "Couldn't read this LUT. Make sure it's a 3D .cube file")
+      this.showToast(msg)
     }
+  }
+
+  async selectLibraryLUT(layerId: string, entry: UserLutEntry) {
+    const path = userLutPath(entry.id)
+    try {
+      await this.ensureLUTPathLoaded(path)
+      this.updateLayer(layerId, (l) => ({
+        ...l,
+        name: entry.name,
+        params: { ...l.params, lut: { ...l.params.lut, path, displayName: entry.name } },
+      }))
+    } catch {
+      this.showToast(L('这个 LUT 文件读不了', "Couldn't read this LUT file"))
+    }
+  }
+
+  async importLuts(files?: P.PickedFile[]): Promise<UserLutEntry[]> {
+    const picked = files ?? (await P.pickLuts(true, L('导入 .cube 胶片 LUT（可多选）', 'Import .cube film LUTs (you can select several)')))
+    if (!picked.length) return []
+    const { result, cubes } = await lutLibrary.importFiles(picked)
+    for (const [path, cube] of cubes) {
+      this.renderer?.setLUT(path, cube)
+    }
+    if (this.active) this.renderPresetThumbnails(this.active)
+    if (result.imported.length === 1 && result.failed.length === 0 && this.hasImage) {
+      await this.applyUserLut(result.imported[0])
+      return result.imported
+    }
+    if (result.imported.length > 0 && result.failed.length === 0) {
+      this.showToast(L(`已导入 ${result.imported.length} 个胶片 LUT`, `Imported ${result.imported.length} film LUT${result.imported.length === 1 ? '' : 's'}`))
+    } else if (result.imported.length > 0 && result.failed.length > 0) {
+      this.showToast(L(`已导入 ${result.imported.length} 个，${result.failed.length} 个失败（需 3D .cube）`, `Imported ${result.imported.length}, ${result.failed.length} failed (3D .cube required)`))
+    } else if (result.failed.length > 0) {
+      const has1D = result.failed.some((x) => x.reason === 'unsupported1D')
+      this.showToast(
+        has1D
+          ? L('暂不支持 1D .cube，请导入 3D .cube 文件', '1D .cube is not supported yet — please import 3D .cube files')
+          : L('所选 .cube 文件无法解析，请确认是有效的 3D LUT', "Couldn't parse the selected .cube file(s)"),
+      )
+    }
+    this.emit()
+    return result.imported
+  }
+
+  async applyUserLut(entry: UserLutEntry, mode: 'layer' | 'resetAll' = 'layer') {
+    if (!this.hasImage) return
+    const path = userLutPath(entry.id)
+    try {
+      await this.ensureLUTPathLoaded(path)
+    } catch {
+      this.showToast(L('找不到这个胶片 LUT 文件', "Couldn't load this film LUT file"))
+      return
+    }
+    if (mode === 'resetAll') {
+      const next = defaultState()
+      next.crop = this.state.crop
+      const layer = newLayer('lut')
+      layer.name = entry.name
+      layer.params.lut = { path, displayName: entry.name, intensity: 100 }
+      next.layers = [layer]
+      this.selectedLayerID = layer.id
+      this.setState(next)
+    } else {
+      const sel = this.selectedLayer
+      const target = sel?.kind === 'lut'
+        ? sel
+        : [...this.state.layers].reverse().find((l) => l.kind === 'lut' && l.params.lut.path?.startsWith(USER_LUT_PREFIX))
+      if (target) {
+        this.selectedLayerID = target.id
+        this.updateLayer(target.id, (l) => ({
+          ...l,
+          name: entry.name,
+          visible: true,
+          params: { ...l.params, lut: { ...l.params.lut, path, displayName: entry.name } },
+        }))
+      } else {
+        const layer = newLayer('lut')
+        layer.name = entry.name
+        layer.params.lut = { path, displayName: entry.name, intensity: 100 }
+        this.selectedLayerID = layer.id
+        this.setState({ ...this.state, layers: [...this.state.layers, layer] })
+      }
+    }
+    this.sweepToken++
+    this.showToast(L(`已套用「${entry.name}」`, `Applied “${entry.name}”`))
+    this.emit()
+  }
+
+  get activeUserLutId(): string | null {
+    const sel = this.selectedLayer
+    if (sel?.kind === 'lut' && sel.visible) {
+      const id = userLutIdFromPath(sel.params.lut.path)
+      if (id) return id
+    }
+    const film = [...this.state.layers].reverse().find((l) => l.kind === 'lut' && l.visible && l.params.lut.path?.startsWith(USER_LUT_PREFIX))
+    return userLutIdFromPath(film?.params.lut.path)
+  }
+
+  async renameUserLut(entry: UserLutEntry, name: string) {
+    const updated = await lutLibrary.rename(entry.id, name)
+    if (!updated) return
+    const path = userLutPath(entry.id)
+    if (this.state.layers.some((l) => l.kind === 'lut' && l.params.lut.path === path)) {
+      this.update((s) => ({
+        ...s,
+        layers: s.layers.map((l) =>
+          l.kind === 'lut' && l.params.lut.path === path
+            ? { ...l, name: updated.name, params: { ...l.params, lut: { ...l.params.lut, displayName: updated.name } } }
+            : l,
+        ),
+      }))
+    }
+    this.emit()
+  }
+
+  async removeUserLut(entry: UserLutEntry) {
+    const key = userLutPath(entry.id)
+    await lutLibrary.remove(entry.id)
+    for (const s of this.sessions) {
+      const bmp = s.presetThumbs[key]
+      if (bmp) {
+        bmp.close()
+        const next = { ...s.presetThumbs }
+        delete next[key]
+        s.presetThumbs = next
+        if (this.activeID === s.id) this.presetThumbnails = s.presetThumbs
+      }
+    }
+    if (!this.activeLutPaths().has(key)) this.renderer?.unloadLUT(key)
+    this.showToast(L(`已移除「${entry.name}」`, `Removed “${entry.name}”`))
+    this.emit()
+  }
+
+  async refreshLutLibrary() {
+    await lutLibrary.refresh()
+    if (this.active) this.renderPresetThumbnails(this.active)
+    this.emit()
   }
 
   lutInfo(path: string | null) {
     return path ? this.renderer?.luts.get(path) ?? null : null
   }
 
+  async ensureLUTPathLoaded(path: string | null | undefined) {
+    if (!path || !this.renderer || this.renderer.hasLUT(path)) return
+    const libId = userLutIdFromPath(path)
+    if (libId) {
+      const cube = await lutLibrary.loadCube(libId)
+      this.renderer.setLUT(path, cube)
+      return
+    }
+    if (P.isTauri) {
+      const cube = parseCube(await P.readText({ name: path, path }))
+      this.renderer.setLUT(path, cube)
+    }
+  }
+
   async ensureLUTsLoaded(s: EditState) {
     for (const l of s.layers) {
       const path = l.kind === 'lut' ? l.params.lut.path : null
-      if (path && !this.renderer?.luts.has(path) && P.isTauri) {
+      if (path) {
         try {
-          const cube = parseCube(await P.readText({ name: path, path }))
-          this.renderer?.setLUT(path, cube)
+          await this.ensureLUTPathLoaded(path)
         } catch {}
       }
     }
@@ -1159,6 +1381,7 @@ export class EditDocument {
     maxSide: number | null,
     includeExifFrame = false,
   ): Promise<void> {
+    await this.ensureLUTsLoaded(snapshot)
     const r = this.renderer!
     const limit = Math.min(maxSide ?? Infinity, r.maxTextureSize)
     const { src, w: W, h: H } = await this.loadSource(s, limit)
@@ -1216,6 +1439,7 @@ export class EditDocument {
     if (!r) throw new Error('No renderer available')
     let message = L('LUT 已导出', 'LUT exported')
     try {
+      await this.ensureLUTsLoaded(this.state)
       const data = r.buildLUT(this.state, size)
       await P.writeText(path, writeCube(data, size, P.baseName(path)))
       this.showToast(message)

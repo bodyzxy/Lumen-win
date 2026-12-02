@@ -2,7 +2,7 @@ import {
   Aperture, ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bandage, Blend, Box, ChartColumn, Check, CircleEllipsis, CircleSlash,
   CircleX, Columns2, Columns3, Contrast, Copy, Crop, Diff, Droplet, Droplets, Ellipsis, Eraser, Eye, EyeOff, FlipHorizontal2, FlipVertical2,
   Hexagon, Images, Layers3, LucideIcon, Minus, Paintbrush, Palette, PanelLeft, PanelRight, Pipette, Plus, Redo2, RefreshCw, Repeat, RotateCcw, RotateCw,
-  Scale, Search, SlidersHorizontal, Spline, SquareEqual, Sun, Undo2, X,
+  Scale, Search, SlidersHorizontal, Spline, SquareEqual, Sun, Undo2, X, FolderOpen,
 } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import type { LayerKind } from '../model/types'
@@ -63,6 +63,7 @@ const map: Record<string, { icon: LucideIcon; transform?: string }> = {
   'arrow.down': { icon: ArrowDown },
   'arrow.right': { icon: ArrowRight },
   'arrow.left.and.right': { icon: ArrowLeftRight },
+  folder: { icon: FolderOpen },
 }
 
 export function Icon({

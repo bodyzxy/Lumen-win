@@ -154,15 +154,24 @@ pub fn tools() -> Vec<Value> {
             &["layer_id", "action"],
         ),
         tool(
+            "list_luts",
+            "List all user-imported 3D .cube film LUTs in Lumen's LUT library.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "apply_preset",
-            "Apply a built-in look (plays the Light Sweep animation across the photo) or load a JSON preset file. Analyze the photo first via render_preview + get_image_analysis, and fine-tune exposure/WB/shadows afterwards.",
+            "Apply a built-in look, a user-imported film LUT from the library (lut_id / lut_name), or load a JSON preset file. Analyze the photo first via render_preview + get_image_analysis, and fine-tune exposure/WB/shadows afterwards.",
             json!({
                 "preset_key": {
                     "type": "string",
                     "enum": ["warmFilm", "japaneseFresh", "tealOrange", "contrastBW", "fadedVintage", "moodyNight"],
                     "description": "Built-in preset identifier."
                 },
-                "preset_path": { "type": "string", "description": "Path to a saved Lumen JSON preset file." }
+                "preset_path": { "type": "string", "description": "Path to a saved Lumen JSON preset file." },
+                "lut_id": { "type": "string", "description": "User film LUT id from list_luts." },
+                "lut_name": { "type": "string", "description": "User film LUT display name (case-insensitive) from list_luts." },
+                "reset_all": { "type": "boolean", "description": "When applying a film LUT, true resets basic/other layers; false (default) preserves them." }
             }),
             &[],
         ),

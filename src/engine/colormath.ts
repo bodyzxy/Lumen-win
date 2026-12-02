@@ -200,6 +200,7 @@ export function neutralizingWhiteBalance(c: RGBColor): [number, number] {
 // MARK: - .cube 格式的 3D LUT
 
 export interface CubeLUT {
+  title?: string
   size: number
   /** RGB 三个一组，红色变化最快，其次绿色，最后蓝色 */
   data: Float32Array
@@ -208,26 +209,45 @@ export interface CubeLUT {
 }
 
 export function parseCube(text: string): CubeLUT {
+  let title: string | undefined
   let size = 0
+  let has1D = false
   const values: number[] = []
   let dMin: [number, number, number] = [0, 0, 0]
   let dMax: [number, number, number] = [1, 1, 1]
-  for (const raw of text.split(/[\r\n]+/)) {
+  const num = (s: string | undefined, fallback: number) => {
+    if (s == null) return fallback
+    const v = Number(s)
+    return Number.isFinite(v) ? v : fallback
+  }
+  const clean = text.replace(/^\uFEFF/, '')
+  for (const raw of clean.split(/[\r\n]+/)) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
     const parts = line.split(/\s+/)
     const first = parts[0]
-    if (first === 'LUT_3D_SIZE' && parts.length > 1) size = parseInt(parts[1]) || 0
-    else if (first === 'DOMAIN_MIN' && parts.length > 3) dMin = [+parts[1] || 0, +parts[2] || 0, +parts[3] || 0]
-    else if (first === 'DOMAIN_MAX' && parts.length > 3) dMax = [+parts[1] || 1, +parts[2] || 1, +parts[3] || 1]
-    else if (parts.length >= 3) {
-      const a = parseFloat(parts[0]), b = parseFloat(parts[1]), c = parseFloat(parts[2])
-      if (!isNaN(a) && !isNaN(b) && !isNaN(c) && /^[-+.\d]/.test(first)) values.push(a, b, c)
+    if (first === 'TITLE') {
+      const t = line.slice(5).trim().replace(/^"(.*)"$/, '$1').trim()
+      if (t) title = t
+    } else if (first === 'LUT_1D_SIZE') {
+      has1D = true
+    } else if (first === 'LUT_3D_SIZE' && parts.length > 1) {
+      size = parseInt(parts[1], 10) || 0
+    } else if (first === 'DOMAIN_MIN' && parts.length > 3) {
+      dMin = [num(parts[1], 0), num(parts[2], 0), num(parts[3], 0)]
+    } else if (first === 'DOMAIN_MAX' && parts.length > 3) {
+      dMax = [num(parts[1], 1), num(parts[2], 1), num(parts[3], 1)]
+    } else if (parts.length >= 3 && /^[-+.\d]/.test(first)) {
+      const a = Number(parts[0]), b = Number(parts[1]), c = Number(parts[2])
+      if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c)) values.push(a, b, c)
     }
   }
-  if (size < 2) throw new Error('noSize')
-  if (values.length < size * size * size * 3) throw new Error('badData')
-  return { size, data: new Float32Array(values.slice(0, size * size * size * 3)), domainMin: dMin, domainMax: dMax }
+  if (has1D && size < 2) throw new Error('unsupported1D')
+  if (size < 2 || size > 128) throw new Error('noSize')
+  if (dMax[0] <= dMin[0] || dMax[1] <= dMin[1] || dMax[2] <= dMin[2]) throw new Error('badDomain')
+  const expected = size * size * size * 3
+  if (values.length < expected) throw new Error('badData')
+  return { title, size, data: new Float32Array(values.slice(0, expected)), domainMin: dMin, domainMax: dMax }
 }
 
 /** 把 RGBA 浮点 LUT 数据写成 .cube 文本 */

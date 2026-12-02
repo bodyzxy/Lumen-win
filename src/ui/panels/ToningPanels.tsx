@@ -3,6 +3,7 @@ import { spring, springTransition } from '../../anim'
 import { CM, muted } from '../../engine/colormath'
 import { L } from '../../i18n'
 import { doc, useDoc } from '../../model/doc'
+import { userLutIdFromPath, useUserLuts } from '../../model/luts'
 import {
   ColorGradingParams, cssColor, GradientMapParams, GradientStop, LUTParams, PosterizeParams, RGBColor, rgbHex, ThresholdParams, ToneWheel, uuid,
 } from '../../model/types'
@@ -251,11 +252,15 @@ export function ThresholdPanel({ params, set }: { params: ThresholdParams; set: 
 
 export function LUTPanel({ layerID, params, set }: { layerID: string; params: LUTParams; set: (p: LUTParams) => void }) {
   const info = useDoc((d) => d.lutInfo(params.path))
+  const userLuts = useUserLuts()
+  const libId = userLutIdFromPath(params.path)
   const status = !params.path
     ? L('3D .cube 格式，达芬奇、PR、PS 通用', '3D .cube — works in Resolve, Premiere and Photoshop')
     : info
       ? L(`${info.size}³ · 已载入`, `${info.size}³ · loaded`)
-      : L('文件找不到了，请重新选择', 'File not found — please choose again')
+      : libId
+        ? L('胶片 LUT 库中找不到该文件，请重新选择或导入', 'LUT missing from library — please choose or import again')
+        : L('文件找不到了，请重新选择', 'File not found — please choose again')
   return (
     <div style={{ padding: '6px 0' }}>
       <FileRow
@@ -265,6 +270,33 @@ export function LUTPanel({ layerID, params, set }: { layerID: string; params: LU
         onClick={() => doc.chooseLUT(layerID)}
       />
       <ScrubRow title={L('强度', 'Strength')} value={params.intensity} onChange={(v) => set({ ...params, intensity: v })} range={[0, 100]} defaultValue={100} help="lut.intensity" suffix="%" />
+      {userLuts.length > 0 && (
+        <div style={{ padding: '8px 18px 6px 18px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+            <MicroLabel text={L('从胶片 LUT 库选择', 'From Film LUT Library')} />
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {userLuts.map((entry) => {
+              const selected = libId === entry.id
+              return (
+                <button
+                  key={entry.id}
+                  onClick={() => void doc.selectLibraryLUT(layerID, entry)}
+                  style={{
+                    fontSize: 11.5, padding: '4px 9px', borderRadius: 6,
+                    background: selected ? 'var(--text)' : 'var(--control)',
+                    color: selected ? 'white' : 'var(--text2)',
+                    border: `0.5px solid ${selected ? 'var(--text)' : 'var(--line)'}`,
+                    transition: 'background-color 0.15s, color 0.15s',
+                  }}
+                >
+                  {entry.name}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

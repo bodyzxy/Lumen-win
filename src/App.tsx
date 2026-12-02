@@ -60,6 +60,7 @@ function Main() {
     listenDragDrop({
       over: (inside) => doc.dropHover !== inside && doc.set('dropHover', inside),
       drop: (files) => doc.open(files),
+      dropLuts: (files) => void doc.importLuts(files),
     }).then((u) => (un = u))
     initMcpBridge().then((u) => (unMcp = u))
     return () => {

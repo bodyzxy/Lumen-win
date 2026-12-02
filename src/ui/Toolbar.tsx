@@ -25,6 +25,7 @@ export function Toolbar() {
     { label: L('保存当前为预设…', 'Save as Preset…'), shortcut: 'Ctrl+S', action: () => doc.savePreset() },
     { label: L('载入预设…', 'Load Preset…'), shortcut: 'Ctrl+L', action: () => doc.loadPreset() },
     'sep',
+    { label: L('导入胶片 LUT (.cube)…', 'Import Film LUT (.cube)…'), action: () => void doc.importLuts() },
     { label: L('导出 LUT（.cube）…', 'Export LUT (.cube)…'), shortcut: 'Ctrl+Shift+E', action: () => doc.exportLUT() },
     'sep',
     { header: L('语言', 'Language') },

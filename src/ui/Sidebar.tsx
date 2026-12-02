@@ -3,7 +3,9 @@ import { spring, springTransition } from '../anim'
 import { helpEntry } from '../help/help'
 import { L } from '../i18n'
 import { doc, EditDocument, useDoc } from '../model/doc'
+import { lutLibrary, UserLutEntry, userLutPath, useUserLuts } from '../model/luts'
 import { builtInPresets, BuiltInPreset } from '../model/presets'
+import * as P from '../platform'
 import { AdjustmentLayer, allKinds, basicIsDefault, blendModeTitle, kindEnglish, kindTitle, LayerKind, maskIsActive } from '../model/types'
 import { Bitmap } from './Bitmap'
 import { Icon, kindSymbol } from './icons'
@@ -122,6 +124,8 @@ export function Sidebar() {
         <SectionHeader>{L('风格', 'Looks')}</SectionHeader>
         <PresetGrid />
       </Presence>
+
+      <UserLutSection hasImage={hasImage} />
     </div>
   )
 }
@@ -263,6 +267,253 @@ function PresetTile({ preset, image }: { preset: BuiltInPreset; image: ImageBitm
         {preset.name}
       </span>
     </button>
+  )
+}
+
+// MARK: - 用户胶片 LUT 库（支持导入 .cube 并生成实时缩略图）
+
+function UserLutSection({ hasImage }: { hasImage: boolean }) {
+  const luts = useUserLuts()
+  const thumbs = useDoc((d) => d.presetThumbnails)
+  const activeLutId = useDoc((d) => d.activeUserLutId)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!P.isTauri) return
+    const onFocus = () => void doc.refreshLutLibrary()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
+
+  return (
+    <div>
+      <SectionHeader>
+        <span>{L('胶片 LUT', 'Film LUTs')}</span>
+        <HelpBadge k="filmLuts" />
+        <span style={{ flex: 1 }} />
+        {P.isTauri && (
+          <BareIcon
+            icon="folder"
+            size={22}
+            iconSize={11}
+            iconWeight="light"
+            onClick={() => void lutLibrary.openDir()}
+            help={L('打开 LUT 文件夹（可直接放入 .cube，再点导入或刷新）', 'Open LUTs folder')}
+          />
+        )}
+        <BareIcon
+          icon="plus"
+          size={22}
+          iconSize={11}
+          iconWeight="medium"
+          onClick={() => void doc.importLuts()}
+          help={L('导入 .cube 胶片 LUT（可多选，也支持直接拖入窗口）', 'Import .cube film LUTs (or drag & drop into window)')}
+        />
+      </SectionHeader>
+      {luts.length === 0 ? (
+        <button
+          onClick={() => void doc.importLuts()}
+          style={{
+            width: 'calc(100% - 16px)', margin: '6px 8px 10px 8px', padding: '10px 10px',
+            borderRadius: 6, border: '0.5px dashed var(--line-strong)',
+            fontSize: 11, color: 'var(--text3)', textAlign: 'left', lineHeight: 1.45,
+            transition: 'border-color 0.15s, color 0.15s',
+          }}
+        >
+          {L('点击或拖入 .cube 文件添加胶片 LUT（如 Classic Neg、Portra 400）', 'Click or drop .cube files to add film LUTs (e.g. Classic Neg, Portra 400)')}
+        </button>
+      ) : hasImage ? (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 8px', padding: '6px 8px 10px 8px' }}>
+          {luts.map((entry) => (
+            <UserLutTile
+              key={entry.id}
+              entry={entry}
+              image={thumbs[userLutPath(entry.id)] ?? null}
+              active={activeLutId === entry.id}
+              renaming={renamingId === entry.id}
+              onStartRename={() => setRenamingId(entry.id)}
+              onEndRename={() => setRenamingId(null)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '4px 0 8px 0' }}>
+          {luts.map((entry) => (
+            <UserLutCompactRow
+              key={entry.id}
+              entry={entry}
+              renaming={renamingId === entry.id}
+              onStartRename={() => setRenamingId(entry.id)}
+              onEndRename={() => setRenamingId(null)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function UserLutTile({
+  entry, image, active, renaming, onStartRename, onEndRename,
+}: {
+  entry: UserLutEntry
+  image: ImageBitmap | null
+  active: boolean
+  renaming: boolean
+  onStartRename: () => void
+  onEndRename: () => void
+}) {
+  const [hover, setHover] = useState(false)
+  const [draft, setDraft] = useState(entry.name)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (renaming) {
+      setDraft(entry.name)
+      setTimeout(() => {
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      }, 20)
+    }
+  }, [renaming, entry.name])
+
+  const commitRename = () => {
+    const next = draft.trim()
+    onEndRename()
+    if (next && next !== entry.name) void doc.renameUserLut(entry, next)
+  }
+
+  return (
+    <div
+      style={{ display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'stretch', minWidth: 0 }}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        openMenu([
+          { label: L('套用（保留基础调整）', 'Apply (Keep Basic)'), action: () => void doc.applyUserLut(entry, 'layer') },
+          { label: L('重置并套用', 'Reset & Apply'), action: () => void doc.applyUserLut(entry, 'resetAll') },
+          'sep',
+          { label: L('重命名', 'Rename'), action: onStartRename },
+          { label: L('删除', 'Delete'), destructive: true, action: () => void doc.removeUserLut(entry) },
+        ], e.clientX, e.clientY)
+      }}
+    >
+      <button
+        onClick={() => void doc.applyUserLut(entry, 'layer')}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        data-help={L(`${entry.name} · ${entry.size}³ LUT（点击保留基础调整并套用，右键可重置或管理）`, `${entry.name} · ${entry.size}³ LUT`)}
+        style={{ display: 'block', padding: 0, textAlign: 'left' }}
+      >
+        <div
+          style={{
+            position: 'relative', height: 62, background: 'var(--wash-strong)', overflow: 'hidden',
+            boxShadow: active
+              ? `inset 0 0 0 1.5px var(--text), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0.06})`
+              : `inset 0 0 0 0.5px rgba(0,0,0,0.06), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0})`,
+            transform: `scale(${hover ? 1.035 : 1})`,
+            transition: springTransition(['transform', 'box-shadow'], spring(0.3, 0.75)),
+          }}
+        >
+          <Presence show={!!image} enter={fx.opacity} spring={spring(0.5, 1)} style={{ position: 'absolute', inset: 0 }}>
+            {image && <Bitmap image={image} fit="cover" style={{ width: '100%', height: '100%' }} />}
+          </Presence>
+          <span style={{ position: 'absolute', inset: 0, boxShadow: active ? 'inset 0 0 0 1.5px var(--text)' : 'inset 0 0 0 0.5px rgba(0,0,0,0.06)' }} />
+        </div>
+      </button>
+      {renaming ? (
+        <input
+          ref={inputRef}
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitRename()
+            else if (e.key === 'Escape') onEndRename()
+          }}
+          spellCheck={false}
+          style={{
+            fontSize: 11, color: 'var(--text)', background: 'var(--control)',
+            border: '0.5px solid var(--line-strong)', borderRadius: 4, padding: '1px 4px', outline: 'none', width: '100%',
+          }}
+        />
+      ) : (
+        <span
+          onClick={() => void doc.applyUserLut(entry, 'layer')}
+          style={{
+            fontSize: 11, textAlign: 'left', cursor: 'pointer',
+            color: active || hover ? 'var(--text)' : 'var(--text2)',
+            fontWeight: active ? 600 : 400,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', transition: 'color 0.2s',
+          }}
+        >
+          {entry.name}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function UserLutCompactRow({
+  entry, renaming, onStartRename, onEndRename,
+}: {
+  entry: UserLutEntry
+  renaming: boolean
+  onStartRename: () => void
+  onEndRename: () => void
+}) {
+  const [draft, setDraft] = useState(entry.name)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (renaming) {
+      setDraft(entry.name)
+      setTimeout(() => {
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      }, 20)
+    }
+  }, [renaming, entry.name])
+  const commit = () => {
+    const next = draft.trim()
+    onEndRename()
+    if (next && next !== entry.name) void doc.renameUserLut(entry, next)
+  }
+  return (
+    <RowShell
+      selected={false}
+      onSelect={() => {}}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        openMenu([
+          { label: L('重命名', 'Rename'), action: onStartRename },
+          { label: L('删除', 'Delete'), destructive: true, action: () => void doc.removeUserLut(entry) },
+        ], e.clientX, e.clientY)
+      }}
+    >
+      <span style={{ width: 18, display: 'grid', placeItems: 'center', color: 'var(--text3)' }}>
+        <Icon name="cube" size={11.5} />
+      </span>
+      {renaming ? (
+        <input
+          ref={inputRef}
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit()
+            else if (e.key === 'Escape') onEndRename()
+          }}
+          spellCheck={false}
+          style={{ flex: 1, fontSize: 12, background: 'var(--control)', border: '0.5px solid var(--line-strong)', borderRadius: 4, padding: '1px 5px', outline: 'none' }}
+        />
+      ) : (
+        <span style={{ flex: 1, fontSize: 12, color: 'var(--text2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {entry.name}
+        </span>
+      )}
+      <span className="mono" style={{ fontSize: 10, color: 'var(--text3)' }}>{entry.size}³</span>
+    </RowShell>
   )
 }
 

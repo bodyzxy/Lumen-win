@@ -29,6 +29,7 @@ export const baseName = (p: string) => {
 export const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
 const extOf = (p: string) => (p.split('.').pop() ?? '').toLowerCase()
 export const isRawName = (p: string) => RAW_EXT.includes(extOf(p))
+export const isLutName = (p: string) => extOf(p) === 'cube'
 export const isImagePath = (p: string) => IMAGE_EXT.includes(extOf(p)) || isRawName(p)
 
 async function core() {
@@ -85,6 +86,19 @@ export async function pickFile(ext: string[], title: string): Promise<PickedFile
   const res = await open({ multiple: false, title, filters: [{ name: ext.join(', ').toUpperCase(), extensions: ext }] })
   if (!res || Array.isArray(res)) return null
   return { name: fileName(res), path: res }
+}
+
+export async function pickLuts(multiple: boolean, title: string): Promise<PickedFile[]> {
+  if (!isTauri) return browserPick('.cube', multiple)
+  const { open } = await dialog()
+  const res = await open({
+    multiple,
+    title,
+    filters: [{ name: L('3D LUT (.cube)', '3D LUT (.cube)'), extensions: ['cube'] }],
+  })
+  if (!res) return []
+  const paths = Array.isArray(res) ? res : [res]
+  return paths.map((p) => ({ name: fileName(p), path: p }))
 }
 
 /** 选择保存位置。浏览器里返回文件名（之后用下载的方式保存） */
@@ -192,6 +206,7 @@ export async function decodeRaw(f: PickedFile, sizes: number[]): Promise<{ full:
 export async function listenDragDrop(handlers: {
   over: (inside: boolean) => void
   drop: (files: PickedFile[]) => void
+  dropLuts?: (files: PickedFile[]) => void
 }): Promise<() => void> {
   if (isTauri) {
     const { getCurrentWebview } = await import('@tauri-apps/api/webview')
@@ -201,8 +216,10 @@ export async function listenDragDrop(handlers: {
       else if (p.type === 'leave') handlers.over(false)
       else if (p.type === 'drop') {
         handlers.over(false)
-        const files = p.paths.filter(isImagePath).map((path) => ({ name: fileName(path), path }))
-        if (files.length) handlers.drop(files)
+        const imgs = p.paths.filter(isImagePath).map((path) => ({ name: fileName(path), path }))
+        const luts = p.paths.filter(isLutName).map((path) => ({ name: fileName(path), path }))
+        if (imgs.length) handlers.drop(imgs)
+        if (luts.length) handlers.dropLuts?.(luts)
       }
     })
     return un
@@ -222,8 +239,11 @@ export async function listenDragDrop(handlers: {
     e.preventDefault()
     depth = 0
     handlers.over(false)
-    const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.type.startsWith('image/') || isImagePath(f.name))
-    if (files.length) handlers.drop(files.map((f) => ({ name: f.name, file: f })))
+    const all = Array.from(e.dataTransfer?.files ?? [])
+    const imgs = all.filter((f) => f.type.startsWith('image/') || isImagePath(f.name))
+    const luts = all.filter((f) => isLutName(f.name))
+    if (imgs.length) handlers.drop(imgs.map((f) => ({ name: f.name, file: f })))
+    if (luts.length) handlers.dropLuts?.(luts.map((f) => ({ name: f.name, file: f })))
   }
   window.addEventListener('dragenter', enter)
   window.addEventListener('dragover', over)
@@ -235,6 +255,132 @@ export async function listenDragDrop(handlers: {
     window.removeEventListener('dragleave', leave)
     window.removeEventListener('drop', drop)
   }
+}
+
+// MARK: 托管胶片 LUT 库（Tauri 走应用数据目录，浏览器走 IndexedDB）
+
+export interface StoredLutEntry {
+  id: string
+  name: string
+  size: number
+  fileName: string
+  createdAt: number
+}
+
+const IDB_NAME = 'lumen_user_luts'
+const IDB_STORE = 'luts'
+
+function openLutDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' })
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export const lutStore = {
+  async list(): Promise<StoredLutEntry[]> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<StoredLutEntry[]>('lut_list')
+    }
+    const db = await openLutDB()
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).getAll()
+      req.onsuccess = () => {
+        const items: StoredLutEntry[] = (req.result as Array<StoredLutEntry & { content: string }>).map((rec) => ({
+          id: rec.id,
+          name: rec.name,
+          size: rec.size,
+          fileName: rec.fileName,
+          createdAt: rec.createdAt,
+        }))
+        items.sort((a, b) => a.createdAt - b.createdAt)
+        resolve(items)
+      }
+      req.onerror = () => reject(req.error)
+    })
+  },
+  async save(name: string, size: number, fileName: string, content: string): Promise<StoredLutEntry> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<StoredLutEntry>('lut_save', { name, size, fileName, content })
+    }
+    const id = `${fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 28) || 'lut'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const entry: StoredLutEntry = { id, name: name.trim(), size, fileName, createdAt: Date.now() }
+    const db = await openLutDB()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      tx.objectStore(IDB_STORE).put({ ...entry, content })
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    })
+    return entry
+  },
+  async read(id: string): Promise<string> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<string>('lut_read', { id })
+    }
+    const db = await openLutDB()
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).get(id)
+      req.onsuccess = () => (req.result?.content ? resolve(req.result.content) : reject(new Error('LUT not found')))
+      req.onerror = () => reject(req.error)
+    })
+  },
+  async rename(id: string, name: string): Promise<StoredLutEntry> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<StoredLutEntry>('lut_rename', { id, name })
+    }
+    const db = await openLutDB()
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      const store = tx.objectStore(IDB_STORE)
+      const getReq = store.get(id)
+      getReq.onsuccess = () => {
+        const rec = getReq.result
+        if (!rec) return reject(new Error('LUT not found'))
+        rec.name = name.trim()
+        store.put(rec)
+        const meta: StoredLutEntry = {
+          id: rec.id,
+          name: rec.name,
+          size: rec.size,
+          fileName: rec.fileName,
+          createdAt: rec.createdAt,
+        }
+        tx.oncomplete = () => resolve(meta)
+      }
+      getReq.onerror = () => reject(getReq.error)
+    })
+  },
+  async remove(id: string): Promise<void> {
+    if (isTauri) {
+      const { invoke } = await core()
+      await invoke('lut_delete', { id })
+      return
+    }
+    const db = await openLutDB()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      tx.objectStore(IDB_STORE).delete(id)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    })
+  },
+  async openDir(): Promise<string | null> {
+    if (!isTauri) return null
+    const { invoke } = await core()
+    return await invoke<string>('lut_open_dir')
+  },
 }
 
 // MARK: 窗口

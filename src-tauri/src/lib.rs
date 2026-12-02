@@ -2,6 +2,7 @@
 //! 所有调色计算都在网页里用 WebGL 完成（和 Mac 版的 Core Image 管线一一对应）。
 
 mod ipc;
+mod luts;
 mod raw;
 
 use std::io::BufWriter;
@@ -123,6 +124,12 @@ pub fn run() {
             raw_decode,
             raw_extensions,
             write_tiff16,
+            luts::lut_list,
+            luts::lut_save,
+            luts::lut_read,
+            luts::lut_rename,
+            luts::lut_delete,
+            luts::lut_open_dir,
             ipc::mcp_ready,
             ipc::mcp_respond
         ])
