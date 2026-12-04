@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { spring, springTransition } from '../../anim'
 import { CM, muted } from '../../engine/colormath'
 import { L } from '../../i18n'
-import { doc, useDoc } from '../../model/doc'
+import { useDoc } from '../../model/doc'
 import {
   ColorGradingParams, cssColor, GradientMapParams, GradientStop, LUTParams, PosterizeParams, RGBColor, rgbHex, ThresholdParams, ToneWheel, uuid,
 } from '../../model/types'
