@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { L, Lang } from '../i18n'
 import { doc, useDoc } from '../model/doc'
+import { lutLibrary } from '../model/luts'
 import { isTauri, onMaximizedChange, windowControl } from '../platform'
 import { BareIcon, GlassButton } from './kit'
 import { FocusSwap } from './motion'
@@ -26,6 +27,11 @@ export function Toolbar() {
     { label: L('载入预设…', 'Load Preset…'), shortcut: 'Ctrl+L', action: () => doc.loadPreset() },
     'sep',
     { label: L('导入胶片 LUT (.cube)…', 'Import Film LUT (.cube)…'), action: () => void doc.importLuts() },
+    {
+      label: L('批量导出收藏 LUT…', 'Export Favorite LUTs…'),
+      disabled: !lutLibrary.getSnapshot().some((e) => e.isFavorite),
+      action: () => void doc.exportFavoriteLuts(),
+    },
     { label: L('导出 LUT（.cube）…', 'Export LUT (.cube)…'), shortcut: 'Ctrl+Shift+E', action: () => doc.exportLUT() },
     'sep',
     { header: L('语言', 'Language') },

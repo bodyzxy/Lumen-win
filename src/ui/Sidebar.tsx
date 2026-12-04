@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { spring, springTransition } from '../anim'
 import { helpEntry } from '../help/help'
 import { L } from '../i18n'
-import { doc, EditDocument, useDoc } from '../model/doc'
+import { doc, useDoc } from '../model/doc'
 import { lutLibrary, UserLutEntry, userLutPath, useUserLuts } from '../model/luts'
 import { builtInPresets, BuiltInPreset } from '../model/presets'
 import * as P from '../platform'
-import { AdjustmentLayer, allKinds, basicIsDefault, blendModeTitle, kindEnglish, kindTitle, LayerKind, maskIsActive } from '../model/types'
+import { AdjustmentLayer, allKinds, blendModeTitle, kindEnglish, kindTitle, LayerKind, maskIsActive } from '../model/types'
 import { Bitmap } from './Bitmap'
 import { Icon, kindSymbol } from './icons'
 import { BareIcon, HelpBadge, MicroLabel } from './kit'
@@ -14,12 +14,30 @@ import { AnimatedList, FocusSwap, Presence, fx } from './motion'
 import { openMenu, Popover } from './overlays'
 
 const ROW_H = 30
+const LOOKS_EXPANDED_KEY = 'lumen.sidebar.looksExpanded'
+const LUT_VIEW_KEY = 'lumen.sidebar.lutView'
+const LUT_FAV_ONLY_KEY = 'lumen.sidebar.lutFavoritesOnly'
 
 export function Sidebar() {
   const layers = useDoc((d) => d.state.layers)
   const hasImage = useDoc((d) => d.hasImage)
   const selected = useDoc((d) => d.selectedLayerID)
   const [showPalette, setShowPalette] = useState(false)
+  const [looksExpanded, setLooksExpanded] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LOOKS_EXPANDED_KEY)
+      return saved == null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+  const toggleLooks = () => {
+    const next = !looksExpanded
+    setLooksExpanded(next)
+    try {
+      localStorage.setItem(LOOKS_EXPANDED_KEY, next ? '1' : '0')
+    } catch {}
+  }
   const plusRef = useRef<HTMLButtonElement>(null)
   const display = useMemo(() => [...layers].reverse(), [layers])
 
@@ -62,7 +80,7 @@ export function Sidebar() {
     }
   }, [])
 
-  const select = (id: string | null) => doc.selectLayer(id === EditDocument.basicID ? null : id)
+  const select = (id: string | null) => doc.selectLayer(id)
 
   return (
     <div className="scroll-y" style={{ height: '100%', padding: '0 10px 16px 10px' }}>
@@ -70,6 +88,18 @@ export function Sidebar() {
         <span>{L('图层', 'Layers')}</span>
         <HelpBadge k="layers" />
         <span style={{ flex: 1 }} />
+        {selected != null && (
+          <button
+            onClick={() => select(null)}
+            data-help={L('回到完整基础调整视图', 'Focus Basic adjustments')}
+            style={{
+              fontSize: 10.5, fontWeight: 500, color: 'var(--text3)',
+              padding: '2px 6px', borderRadius: 4, background: 'var(--wash)',
+            }}
+          >
+            {L('基础', 'Basic')}
+          </button>
+        )}
         <BareIcon
           icon="plus"
           size={22}
@@ -116,13 +146,14 @@ export function Sidebar() {
         />
       </div>
 
-      <SectionHeader>{L('基础', 'Basic')}</SectionHeader>
-      <BasicRow selected={selected == null} onSelect={() => select(null)} />
-
       {/* 没有照片时不显示风格（缩略图是用你的照片生成的） */}
       <Presence show={hasImage} enter={fx.focusPullIn} exit={fx.focusPullOut} spring={spring(0.5, 0.86)}>
-        <SectionHeader>{L('风格', 'Looks')}</SectionHeader>
-        <PresetGrid />
+        <SectionHeader onClick={toggleLooks}>
+          <Icon name={looksExpanded ? 'chevron.down' : 'chevron.right'} size={10.5} style={{ color: 'var(--text3)' }} />
+          <span>{L('风格', 'Looks')}</span>
+          <span style={{ flex: 1 }} />
+        </SectionHeader>
+        {looksExpanded && <PresetGrid />}
       </Presence>
 
       <UserLutSection hasImage={hasImage} />
@@ -130,9 +161,16 @@ export function Sidebar() {
   )
 }
 
-function SectionHeader({ children }: { children: React.ReactNode }) {
+function SectionHeader({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '10px 10px 0 10px', boxSizing: 'content-box', fontSize: 11, fontWeight: 600, color: 'var(--text3)' }}>
+    <div
+      onClick={onClick}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '10px 10px 0 10px',
+        boxSizing: 'content-box', fontSize: 11, fontWeight: 600, color: 'var(--text3)',
+        cursor: onClick ? 'pointer' : undefined,
+      }}
+    >
       {children}
     </div>
   )
@@ -207,32 +245,13 @@ function LayerRow({ layer, selected, onSelect }: { layer: AdjustmentLayer; selec
   )
 }
 
-function BasicRow({ selected, onSelect }: { selected: boolean; onSelect: () => void }) {
-  const modified = useDoc((d) => !basicIsDefault(d.state.basic))
-  return (
-    <RowShell selected={selected} onSelect={onSelect}>
-      <span style={{ width: 18, display: 'grid', placeItems: 'center', color: 'var(--text2)' }}>
-        <Icon name="slider.horizontal.3" size={12} />
-      </span>
-      <span style={{ fontSize: 12.5, flex: 1 }}>{L('基础调整', 'Basic')}</span>
-      <span
-        style={{
-          width: 5, height: 5, borderRadius: '50%', background: 'var(--text)',
-          opacity: modified ? 1 : 0, transform: `scale(${modified ? 1 : 0.2})`,
-          transition: springTransition(['transform', 'opacity'], spring(0.35, 0.7)),
-        }}
-      />
-    </RowShell>
-  )
-}
-
 // MARK: - 风格缩略图：直接在当前照片上预览每种风格
 
 function PresetGrid() {
   const thumbs = useDoc((d) => d.presetThumbnails)
   const presets = useMemo(() => builtInPresets(), [])
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 8px', padding: '6px 8px 10px 8px' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 8px', padding: '6px 8px 10px 8px' }}>
       {presets.map((p) => (
         <PresetTile key={p.key} preset={p} image={thumbs[p.key] ?? null} />
       ))}
@@ -248,18 +267,18 @@ function PresetTile({ preset, image }: { preset: BuiltInPreset; image: ImageBitm
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       data-help={preset.subtitle}
-      style={{ display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'stretch', minWidth: 0 }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'stretch', width: '100%', minWidth: 0 }}
     >
       <div
         style={{
-          position: 'relative', height: 62, background: 'var(--wash-strong)', overflow: 'hidden',
+          position: 'relative', width: '100%', height: 48, background: 'var(--wash-strong)', overflow: 'hidden',
           boxShadow: `inset 0 0 0 0.5px rgba(0,0,0,0.06), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0})`,
           transform: `scale(${hover ? 1.035 : 1})`,
           transition: springTransition(['transform', 'box-shadow'], spring(0.3, 0.75)),
         }}
       >
         <Presence show={!!image} enter={fx.opacity} spring={spring(0.5, 1)} style={{ position: 'absolute', inset: 0 }}>
-          {image && <Bitmap image={image} fit="cover" style={{ width: '100%', height: '100%' }} />}
+          {image && <Bitmap image={image} fit="cover" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', minWidth: 0, minHeight: 0 }} />}
         </Presence>
         <span style={{ position: 'absolute', inset: 0, boxShadow: 'inset 0 0 0 0.5px rgba(0,0,0,0.06)' }} />
       </div>
@@ -270,13 +289,43 @@ function PresetTile({ preset, image }: { preset: BuiltInPreset; image: ImageBitm
   )
 }
 
-// MARK: - 用户胶片 LUT 库（支持导入 .cube 并生成实时缩略图）
+// MARK: - 用户胶片 LUT 库（支持导入 .cube 并生成实时缩略图 / 紧凑列表切换）
 
 function UserLutSection({ hasImage }: { hasImage: boolean }) {
   const luts = useUserLuts()
   const thumbs = useDoc((d) => d.presetThumbnails)
   const activeLutId = useDoc((d) => d.activeUserLutId)
   const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [lutView, setLutView] = useState<'grid' | 'list'>(() => {
+    try {
+      return localStorage.getItem(LUT_VIEW_KEY) === 'list' ? 'list' : 'grid'
+    } catch {
+      return 'grid'
+    }
+  })
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LUT_FAV_ONLY_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleView = () => {
+    const next = lutView === 'grid' ? 'list' : 'grid'
+    setLutView(next)
+    try {
+      localStorage.setItem(LUT_VIEW_KEY, next)
+    } catch {}
+  }
+
+  const toggleFavoritesOnly = () => {
+    const next = !favoritesOnly
+    setFavoritesOnly(next)
+    try {
+      localStorage.setItem(LUT_FAV_ONLY_KEY, next ? '1' : '0')
+    } catch {}
+  }
 
   useEffect(() => {
     if (!P.isTauri) return
@@ -285,12 +334,45 @@ function UserLutSection({ hasImage }: { hasImage: boolean }) {
     return () => window.removeEventListener('focus', onFocus)
   }, [])
 
+  const hasFavorites = luts.some((e) => e.isFavorite)
+  const shownLuts = favoritesOnly ? luts.filter((e) => e.isFavorite) : luts
+
   return (
     <div>
       <SectionHeader>
         <span>{L('胶片 LUT', 'Film LUTs')}</span>
         <HelpBadge k="filmLuts" />
         <span style={{ flex: 1 }} />
+        {luts.length > 0 && (
+          <>
+            <BareIcon
+              icon={favoritesOnly ? 'star.fill' : 'star'}
+              size={22}
+              iconSize={11}
+              iconWeight="light"
+              active={favoritesOnly}
+              onClick={toggleFavoritesOnly}
+              help={favoritesOnly ? L('显示全部胶片 LUT', 'Show all film LUTs') : L('仅看收藏的胶片 LUT', 'Show favorite film LUTs only')}
+            />
+            <BareIcon
+              icon="square.and.arrow.up"
+              size={22}
+              iconSize={11}
+              iconWeight="light"
+              disabled={!hasFavorites}
+              onClick={() => void doc.exportFavoriteLuts()}
+              help={hasFavorites ? L('批量导出收藏的 .cube LUT…', 'Export favorite .cube LUTs…') : L('先给常用的 LUT 点亮星标收藏', 'Star favorite LUTs first to export')}
+            />
+          </>
+        )}
+        <BareIcon
+          icon={lutView === 'grid' ? 'list.bullet' : 'square.grid.2x2'}
+          size={22}
+          iconSize={11}
+          iconWeight="light"
+          onClick={toggleView}
+          help={lutView === 'grid' ? L('切换为紧凑列表', 'Switch to compact list') : L('切换为缩略图网格', 'Switch to thumbnail grid')}
+        />
         {P.isTauri && (
           <BareIcon
             icon="folder"
@@ -298,7 +380,7 @@ function UserLutSection({ hasImage }: { hasImage: boolean }) {
             iconSize={11}
             iconWeight="light"
             onClick={() => void lutLibrary.openDir()}
-            help={L('打开 LUT 文件夹（可直接放入 .cube，再点导入或刷新）', 'Open LUTs folder')}
+            help={L('打开 LUT 文件夹（可直接放入 .cube）', 'Open LUTs folder')}
           />
         )}
         <BareIcon
@@ -322,9 +404,20 @@ function UserLutSection({ hasImage }: { hasImage: boolean }) {
         >
           {L('点击或拖入 .cube 文件添加胶片 LUT（如 Classic Neg、Portra 400）', 'Click or drop .cube files to add film LUTs (e.g. Classic Neg, Portra 400)')}
         </button>
-      ) : hasImage ? (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 8px', padding: '6px 8px 10px 8px' }}>
-          {luts.map((entry) => (
+      ) : shownLuts.length === 0 ? (
+        <button
+          onClick={toggleFavoritesOnly}
+          style={{
+            width: 'calc(100% - 16px)', margin: '6px 8px 10px 8px', padding: '10px 10px',
+            borderRadius: 6, border: '0.5px dashed var(--line)',
+            fontSize: 11, color: 'var(--text3)', textAlign: 'left', lineHeight: 1.45,
+          }}
+        >
+          {L('暂无收藏的 LUT，点击此处显示全部并点亮右上角星标。', 'No favorite LUTs yet — click here to show all and star your favorites.')}
+        </button>
+      ) : hasImage && lutView === 'grid' ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 8px', padding: '6px 8px 10px 8px' }}>
+          {shownLuts.map((entry) => (
             <UserLutTile
               key={entry.id}
               entry={entry}
@@ -337,11 +430,13 @@ function UserLutSection({ hasImage }: { hasImage: boolean }) {
           ))}
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '4px 0 8px 0' }}>
-          {luts.map((entry) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, padding: '4px 0 8px 0' }}>
+          {shownLuts.map((entry) => (
             <UserLutCompactRow
               key={entry.id}
               entry={entry}
+              hasImage={hasImage}
+              active={activeLutId === entry.id}
               renaming={renamingId === entry.id}
               onStartRename={() => setRenamingId(entry.id)}
               onEndRename={() => setRenamingId(null)}
@@ -383,6 +478,8 @@ function UserLutTile({
     if (next && next !== entry.name) void doc.renameUserLut(entry, next)
   }
 
+  const showStar = entry.isFavorite || hover
+
   return (
     <div
       style={{ display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'stretch', minWidth: 0 }}
@@ -392,34 +489,59 @@ function UserLutTile({
           { label: L('套用（保留基础调整）', 'Apply (Keep Basic)'), action: () => void doc.applyUserLut(entry, 'layer') },
           { label: L('重置并套用', 'Reset & Apply'), action: () => void doc.applyUserLut(entry, 'resetAll') },
           'sep',
+          { label: entry.isFavorite ? L('取消收藏', 'Unfavorite') : L('收藏', 'Favorite'), action: () => void doc.toggleUserLutFavorite(entry) },
           { label: L('重命名', 'Rename'), action: onStartRename },
           { label: L('删除', 'Delete'), destructive: true, action: () => void doc.removeUserLut(entry) },
         ], e.clientX, e.clientY)
       }}
     >
-      <button
-        onClick={() => void doc.applyUserLut(entry, 'layer')}
+      <div
+        style={{ position: 'relative', width: '100%', minWidth: 0 }}
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        data-help={L(`${entry.name} · ${entry.size}³ LUT（点击保留基础调整并套用，右键可重置或管理）`, `${entry.name} · ${entry.size}³ LUT`)}
-        style={{ display: 'block', padding: 0, textAlign: 'left' }}
       >
-        <div
+        <button
+          onClick={() => void doc.applyUserLut(entry, 'layer')}
+          data-help={L(`${entry.name} · ${entry.size}³ LUT（点击保留基础调整并套用，右键可重置或管理）`, `${entry.name} · ${entry.size}³ LUT`)}
+          style={{ display: 'block', padding: 0, textAlign: 'left', width: '100%', minWidth: 0 }}
+        >
+          <div
+            style={{
+              position: 'relative', width: '100%', height: 48, background: 'var(--wash-strong)', overflow: 'hidden',
+              boxShadow: active
+                ? `inset 0 0 0 1.5px var(--text), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0.06})`
+                : `inset 0 0 0 0.5px rgba(0,0,0,0.06), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0})`,
+              transform: `scale(${hover ? 1.035 : 1})`,
+              transition: springTransition(['transform', 'box-shadow'], spring(0.3, 0.75)),
+            }}
+          >
+            <Presence show={!!image} enter={fx.opacity} spring={spring(0.5, 1)} style={{ position: 'absolute', inset: 0 }}>
+              {image && <Bitmap image={image} fit="cover" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', minWidth: 0, minHeight: 0 }} />}
+            </Presence>
+            <span style={{ position: 'absolute', inset: 0, boxShadow: active ? 'inset 0 0 0 1.5px var(--text)' : 'inset 0 0 0 0.5px rgba(0,0,0,0.06)' }} />
+          </div>
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            void doc.toggleUserLutFavorite(entry)
+          }}
+          data-help={entry.isFavorite ? L('取消收藏', 'Remove from favorites') : L('收藏 LUT', 'Add to favorites')}
           style={{
-            position: 'relative', height: 62, background: 'var(--wash-strong)', overflow: 'hidden',
-            boxShadow: active
-              ? `inset 0 0 0 1.5px var(--text), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0.06})`
-              : `inset 0 0 0 0.5px rgba(0,0,0,0.06), 0 4px 8px rgba(0,0,0,${hover ? 0.14 : 0})`,
-            transform: `scale(${hover ? 1.035 : 1})`,
-            transition: springTransition(['transform', 'box-shadow'], spring(0.3, 0.75)),
+            position: 'absolute', top: 4, right: 4, zIndex: 2,
+            width: 18, height: 18, borderRadius: '50%',
+            display: 'grid', placeItems: 'center',
+            background: entry.isFavorite ? 'rgba(29,29,31,0.72)' : 'rgba(250,250,249,0.78)',
+            color: entry.isFavorite ? 'rgb(255,204,77)' : 'var(--text)',
+            backdropFilter: 'blur(4px)',
+            opacity: showStar ? 1 : 0,
+            pointerEvents: showStar ? 'auto' : 'none',
+            transition: 'opacity 0.15s ease-out, transform 0.15s ease-out',
           }}
         >
-          <Presence show={!!image} enter={fx.opacity} spring={spring(0.5, 1)} style={{ position: 'absolute', inset: 0 }}>
-            {image && <Bitmap image={image} fit="cover" style={{ width: '100%', height: '100%' }} />}
-          </Presence>
-          <span style={{ position: 'absolute', inset: 0, boxShadow: active ? 'inset 0 0 0 1.5px var(--text)' : 'inset 0 0 0 0.5px rgba(0,0,0,0.06)' }} />
-        </div>
-      </button>
+          <Icon name={entry.isFavorite ? 'star.fill' : 'star'} size={9.5} weight="medium" />
+        </button>
+      </div>
       {renaming ? (
         <input
           ref={inputRef}
@@ -455,13 +577,16 @@ function UserLutTile({
 }
 
 function UserLutCompactRow({
-  entry, renaming, onStartRename, onEndRename,
+  entry, hasImage, active, renaming, onStartRename, onEndRename,
 }: {
   entry: UserLutEntry
+  hasImage: boolean
+  active: boolean
   renaming: boolean
   onStartRename: () => void
   onEndRename: () => void
 }) {
+  const [hover, setHover] = useState(false)
   const [draft, setDraft] = useState(entry.name)
   const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -478,42 +603,69 @@ function UserLutCompactRow({
     onEndRename()
     if (next && next !== entry.name) void doc.renameUserLut(entry, next)
   }
+  const showStar = entry.isFavorite || hover
   return (
-    <RowShell
-      selected={false}
-      onSelect={() => {}}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        openMenu([
-          { label: L('重命名', 'Rename'), action: onStartRename },
-          { label: L('删除', 'Delete'), destructive: true, action: () => void doc.removeUserLut(entry) },
-        ], e.clientX, e.clientY)
-      }}
-    >
-      <span style={{ width: 18, display: 'grid', placeItems: 'center', color: 'var(--text3)' }}>
-        <Icon name="cube" size={11.5} />
-      </span>
-      {renaming ? (
-        <input
-          ref={inputRef}
-          type="text"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') commit()
-            else if (e.key === 'Escape') onEndRename()
-          }}
-          spellCheck={false}
-          style={{ flex: 1, fontSize: 12, background: 'var(--control)', border: '0.5px solid var(--line-strong)', borderRadius: 4, padding: '1px 5px', outline: 'none' }}
-        />
-      ) : (
-        <span style={{ flex: 1, fontSize: 12, color: 'var(--text2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {entry.name}
+    <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <RowShell
+        selected={active}
+        onSelect={() => hasImage && !renaming && void doc.applyUserLut(entry, 'layer')}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          openMenu([
+            ...(hasImage
+              ? [
+                  { label: L('套用（保留基础调整）', 'Apply (Keep Basic)'), action: () => void doc.applyUserLut(entry, 'layer') },
+                  { label: L('重置并套用', 'Reset & Apply'), action: () => void doc.applyUserLut(entry, 'resetAll') },
+                  'sep' as const,
+                ]
+              : []),
+            { label: entry.isFavorite ? L('取消收藏', 'Unfavorite') : L('收藏', 'Favorite'), action: () => void doc.toggleUserLutFavorite(entry) },
+            { label: L('重命名', 'Rename'), action: onStartRename },
+            { label: L('删除', 'Delete'), destructive: true, action: () => void doc.removeUserLut(entry) },
+          ], e.clientX, e.clientY)
+        }}
+      >
+        <span style={{ width: 18, display: 'grid', placeItems: 'center', color: active ? 'var(--text)' : 'var(--text3)' }}>
+          <Icon name="cube" size={11.5} />
         </span>
-      )}
-      <span className="mono" style={{ fontSize: 10, color: 'var(--text3)' }}>{entry.size}³</span>
-    </RowShell>
+        {renaming ? (
+          <input
+            ref={inputRef}
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commit()
+              else if (e.key === 'Escape') onEndRename()
+            }}
+            spellCheck={false}
+            style={{ flex: 1, fontSize: 12, background: 'var(--control)', border: '0.5px solid var(--line-strong)', borderRadius: 4, padding: '1px 5px', outline: 'none' }}
+          />
+        ) : (
+          <span style={{ flex: 1, fontSize: 12, color: active ? 'var(--text)' : 'var(--text2)', fontWeight: active ? 600 : 400, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {entry.name}
+          </span>
+        )}
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            void doc.toggleUserLutFavorite(entry)
+          }}
+          data-help={entry.isFavorite ? L('取消收藏', 'Remove from favorites') : L('收藏 LUT', 'Add to favorites')}
+          style={{
+            width: 18, height: 18, borderRadius: '50%', display: 'grid', placeItems: 'center',
+            color: entry.isFavorite ? 'rgb(217,148,18)' : 'var(--text3)',
+            opacity: showStar ? 1 : 0,
+            pointerEvents: showStar ? 'auto' : 'none',
+            transition: 'opacity 0.15s ease-out',
+          }}
+        >
+          <Icon name={entry.isFavorite ? 'star.fill' : 'star'} size={10} />
+        </button>
+        <span className="mono" style={{ fontSize: 10, color: 'var(--text3)' }}>{entry.size}³</span>
+      </RowShell>
+    </div>
   )
 }
 

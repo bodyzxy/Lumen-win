@@ -301,13 +301,16 @@ async function dispatch(method: string, params: Record<string, any>): Promise<an
     }
 
     case 'list_luts': {
-      const list = await lutLibrary.ensureLoaded()
+      const all = await lutLibrary.ensureLoaded()
+      const favOnly = params.favorites_only === true
+      const list = favOnly ? all.filter((e) => e.isFavorite) : all
       return {
         luts: list.map((e) => ({
           id: e.id,
           name: e.name,
           size: e.size,
           file_name: e.fileName,
+          is_favorite: e.isFavorite,
           path: userLutPath(e.id),
         })),
       }

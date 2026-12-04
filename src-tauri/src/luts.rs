@@ -18,6 +18,8 @@ pub struct LutEntry {
     pub size: u32,
     pub file_name: String,
     pub created_at: u64,
+    #[serde(default)]
+    pub is_favorite: bool,
 }
 
 fn now_ms() -> u64 {
@@ -175,6 +177,7 @@ pub fn lut_list(app: AppHandle) -> Result<Vec<LutEntry>, String> {
                 size,
                 file_name: orig_name,
                 created_at: now_ms(),
+                is_favorite: false,
             });
             changed = true;
         }
@@ -210,6 +213,7 @@ pub fn lut_save(
         size,
         file_name,
         created_at: now_ms(),
+        is_favorite: false,
     };
     entries.push(entry.clone());
     write_index(&dir, &entries)?;
@@ -252,20 +256,96 @@ pub fn lut_delete(app: AppHandle, id: String) -> Result<(), String> {
     write_index(&dir, &entries)
 }
 
-#[tauri::command]
-pub fn lut_open_dir(app: AppHandle) -> Result<String, String> {
-    let dir = luts_dir(&app)?;
+fn open_folder(dir: &Path) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
+        let _ = std::process::Command::new("open").arg(dir).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
     }
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let mut s: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if s.to_ascii_lowercase().ends_with(".cube") && s.len() > 5 {
+        s.truncate(s.len() - 5);
+    }
+    let trimmed = s.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    if trimmed.is_empty() {
+        "LUT".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+pub fn lut_toggle_favorite(app: AppHandle, id: String) -> Result<LutEntry, String> {
+    validate_id(&id)?;
+    let dir = luts_dir(&app)?;
+    let mut entries = read_index(&dir);
+    let entry = entries
+        .iter_mut()
+        .find(|e| e.id == id)
+        .ok_or_else(|| "lut not found".to_string())?;
+    entry.is_favorite = !entry.is_favorite;
+    let updated = entry.clone();
+    write_index(&dir, &entries)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn lut_export_favorites(app: AppHandle, dest_dir: String) -> Result<Vec<String>, String> {
+    let dir = luts_dir(&app)?;
+    let entries = read_index(&dir);
+    let favs: Vec<&LutEntry> = entries
+        .iter()
+        .filter(|e| e.is_favorite && validate_id(&e.id).is_ok() && dir.join(format!("{}.cube", e.id)).is_file())
+        .collect();
+    if favs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dest = PathBuf::from(&dest_dir);
+    fs::create_dir_all(&dest).map_err(|e| format!("failed to create export dir: {e}"))?;
+
+    let mut used: HashSet<String> = HashSet::new();
+    let mut exported: Vec<String> = Vec::with_capacity(favs.len());
+    for entry in favs {
+        let base = sanitize_filename(&entry.name);
+        let mut candidate = format!("{base}.cube");
+        let mut suffix = 2u32;
+        while used.contains(&candidate.to_ascii_lowercase()) || dest.join(&candidate).exists() {
+            candidate = format!("{base} ({suffix}).cube");
+            suffix += 1;
+        }
+        used.insert(candidate.to_ascii_lowercase());
+        let target = dest.join(&candidate);
+        fs::copy(dir.join(format!("{}.cube", entry.id)), &target)
+            .map_err(|e| format!("failed to export {}: {e}", entry.name))?;
+        exported.push(target.to_string_lossy().into_owned());
+    }
+    open_folder(&dest);
+    Ok(exported)
+}
+
+#[tauri::command]
+pub fn lut_open_dir(app: AppHandle) -> Result<String, String> {
+    let dir = luts_dir(&app)?;
+    open_folder(&dir);
     Ok(dir.to_string_lossy().into_owned())
 }

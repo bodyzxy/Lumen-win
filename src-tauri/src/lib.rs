@@ -129,6 +129,8 @@ pub fn run() {
             luts::lut_read,
             luts::lut_rename,
             luts::lut_delete,
+            luts::lut_toggle_favorite,
+            luts::lut_export_favorites,
             luts::lut_open_dir,
             ipc::mcp_ready,
             ipc::mcp_respond

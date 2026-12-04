@@ -284,6 +284,7 @@ export interface StoredLutEntry {
   size: number
   fileName: string
   createdAt: number
+  isFavorite: boolean
 }
 
 const IDB_NAME = 'lumen_user_luts'
@@ -318,6 +319,7 @@ export const lutStore = {
           size: rec.size,
           fileName: rec.fileName,
           createdAt: rec.createdAt,
+          isFavorite: Boolean(rec.isFavorite),
         }))
         items.sort((a, b) => a.createdAt - b.createdAt)
         resolve(items)
@@ -331,7 +333,7 @@ export const lutStore = {
       return await invoke<StoredLutEntry>('lut_save', { name, size, fileName, content })
     }
     const id = `${fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 28) || 'lut'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const entry: StoredLutEntry = { id, name: name.trim(), size, fileName, createdAt: Date.now() }
+    const entry: StoredLutEntry = { id, name: name.trim(), size, fileName, createdAt: Date.now(), isFavorite: false }
     const db = await openLutDB()
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite')
@@ -375,6 +377,7 @@ export const lutStore = {
           size: rec.size,
           fileName: rec.fileName,
           createdAt: rec.createdAt,
+          isFavorite: Boolean(rec.isFavorite),
         }
         tx.oncomplete = () => resolve(meta)
       }
@@ -394,6 +397,62 @@ export const lutStore = {
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
     })
+  },
+  async toggleFavorite(id: string): Promise<StoredLutEntry> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<StoredLutEntry>('lut_toggle_favorite', { id })
+    }
+    const db = await openLutDB()
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      const store = tx.objectStore(IDB_STORE)
+      const getReq = store.get(id)
+      getReq.onsuccess = () => {
+        const rec = getReq.result
+        if (!rec) return reject(new Error('LUT not found'))
+        rec.isFavorite = !rec.isFavorite
+        store.put(rec)
+        const meta: StoredLutEntry = {
+          id: rec.id,
+          name: rec.name,
+          size: rec.size,
+          fileName: rec.fileName,
+          createdAt: rec.createdAt,
+          isFavorite: Boolean(rec.isFavorite),
+        }
+        tx.oncomplete = () => resolve(meta)
+      }
+      getReq.onerror = () => reject(getReq.error)
+    })
+  },
+  async exportFavorites(destDir: string): Promise<string[]> {
+    if (isTauri) {
+      const { invoke } = await core()
+      return await invoke<string[]>('lut_export_favorites', { destDir })
+    }
+    const db = await openLutDB()
+    const recs = await new Promise<Array<StoredLutEntry & { content: string }>>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).getAll()
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    const favs = recs.filter((r) => Boolean(r.isFavorite) && typeof r.content === 'string')
+    const used = new Set<string>()
+    const exported: string[] = []
+    for (const r of favs) {
+      let base = (r.name || 'LUT').trim().replace(/[\\/:*?"<>|]/g, '-').replace(/\.cube$/i, '').replace(/[. ]+$/, '') || 'LUT'
+      let cand = `${base}.cube`
+      let n = 2
+      while (used.has(cand.toLowerCase())) {
+        cand = `${base} (${n++}).cube`
+      }
+      used.add(cand.toLowerCase())
+      await writeText(cand, r.content)
+      exported.push(cand)
+    }
+    return exported
   },
   async openDir(): Promise<string | null> {
     if (!isTauri) return null

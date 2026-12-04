@@ -1,14 +1,14 @@
 import {
-  Aperture, ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bandage, Blend, Box, ChartColumn, Check, CircleEllipsis, CircleSlash,
+  Aperture, ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bandage, Blend, Box, ChartColumn, Check, ChevronDown, ChevronRight, CircleEllipsis, CircleSlash,
   CircleX, Columns2, Columns3, Contrast, Copy, Crop, Diff, Droplet, Droplets, Ellipsis, Eraser, Eye, EyeOff, FlipHorizontal2, FlipVertical2,
-  Hexagon, Images, Layers3, LucideIcon, Minus, Paintbrush, Palette, PanelLeft, PanelRight, Pipette, Plus, Redo2, RefreshCw, Repeat, RotateCcw, RotateCw,
-  Scale, Search, SlidersHorizontal, Spline, SquareEqual, Sun, Undo2, X, FolderOpen,
+  Hexagon, Images, Layers3, LayoutGrid, List, LucideIcon, Minus, Paintbrush, Palette, PanelLeft, PanelRight, Pipette, Plus, Redo2, RefreshCw, Repeat, RotateCcw, RotateCw,
+  Scale, Search, Share, SlidersHorizontal, Spline, SquareEqual, Star, Sun, Undo2, X, FolderOpen,
 } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import type { LayerKind } from '../model/types'
 
 /** Mac 版用的 SF Symbols → 线性图标 */
-const map: Record<string, { icon: LucideIcon; transform?: string }> = {
+const map: Record<string, { icon: LucideIcon; transform?: string; fill?: boolean }> = {
   'sun.max': { icon: Sun },
   'chart.bar.xaxis': { icon: ChartColumn },
   curves: { icon: Spline },
@@ -64,6 +64,13 @@ const map: Record<string, { icon: LucideIcon; transform?: string }> = {
   'arrow.right': { icon: ArrowRight },
   'arrow.left.and.right': { icon: ArrowLeftRight },
   folder: { icon: FolderOpen },
+  'chevron.down': { icon: ChevronDown },
+  'chevron.right': { icon: ChevronRight },
+  'square.grid.2x2': { icon: LayoutGrid },
+  'list.bullet': { icon: List },
+  star: { icon: Star },
+  'star.fill': { icon: Star, fill: true },
+  'square.and.arrow.up': { icon: Share },
 }
 
 export function Icon({
@@ -87,6 +94,7 @@ export function Icon({
       size={px}
       strokeWidth={(stroke * 24) / px}
       absoluteStrokeWidth={false}
+      fill={m.fill ? 'currentColor' : 'none'}
       style={{ display: 'block', flex: 'none', transform: m.transform, ...style }}
     />
   )

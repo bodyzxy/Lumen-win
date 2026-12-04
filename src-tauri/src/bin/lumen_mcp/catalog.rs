@@ -155,8 +155,10 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "list_luts",
-            "List all user-imported 3D .cube film LUTs in Lumen's LUT library.",
-            json!({}),
+            "List user-imported 3D .cube film LUTs in Lumen's LUT library, including is_favorite status.",
+            json!({
+                "favorites_only": { "type": "boolean", "description": "If true, return only favorited film LUTs." }
+            }),
             &[],
         ),
         tool(

@@ -1,9 +1,9 @@
-import { ReactNode, useRef } from 'react'
+import { ReactNode, useRef, useState } from 'react'
 import { spring } from '../anim'
 import { L } from '../i18n'
 import { doc, useDoc } from '../model/doc'
 import {
-  AdjustmentLayer, blendModes, blendModeTitle, cssColor, kindEnglish, LayerParams, maskIsActive, maskKinds, maskKindTitle, MaskKind, resetLayerParams,
+  AdjustmentLayer, basicIsDefault, blendModes, blendModeTitle, cssColor, kindEnglish, LayerParams, maskIsActive, maskKinds, maskKindTitle, MaskKind, resetLayerParams,
 } from '../model/types'
 import { Icon, kindSymbol } from './icons'
 import { BareIcon, GlassButton, HelpBadge, HistogramPanel, NoteText, ScrubRow } from './kit'
@@ -67,8 +67,13 @@ function BasicInspector() {
 
 function LayerInspector({ layer }: { layer: AdjustmentLayer }) {
   const moreRef = useRef<HTMLButtonElement>(null)
+  const lutInfo = useDoc((d) => (layer.kind === 'lut' ? d.lutInfo(layer.params.lut.path) : null))
   const update = (fn: (l: AdjustmentLayer) => AdjustmentLayer) => doc.updateLayer(layer.id, fn)
   const setParams = <K extends keyof LayerParams>(k: K) => (p: LayerParams[K]) => update((l) => ({ ...l, params: { ...l.params, [k]: p } }))
+  const subtitle = layer.kind === 'lut'
+    ? `${kindEnglish[layer.kind]} · ${lutInfo ? `${lutInfo.size}³` : layer.params.lut.path ? L('未找到', 'MISSING') : L('未选择', 'EMPTY')}`
+    : kindEnglish[layer.kind]
+
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px 4px 18px' }}>
@@ -86,7 +91,7 @@ function LayerInspector({ layer }: { layer: AdjustmentLayer }) {
             style={{ border: 0, background: 'transparent', padding: 0, fontSize: 15, fontWeight: 600, width: '100%' }}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span className="micro" style={{ letterSpacing: 1.8 }}>{kindEnglish[layer.kind]}</span>
+            <span className="micro" style={{ letterSpacing: 1.8 }}>{subtitle}</span>
             <HelpBadge k={`layer.${layer.kind}`} />
           </div>
         </div>
@@ -100,6 +105,9 @@ function LayerInspector({ layer }: { layer: AdjustmentLayer }) {
           buttonRef={moreRef}
           onClick={() =>
             openMenuAt(moreRef.current!, [
+              ...(layer.kind === 'lut'
+                ? [{ label: L('导入并更换 LUT…', 'Import & Replace LUT…'), action: () => void doc.replaceLayerLut(layer.id) }, 'sep' as const]
+                : []),
               { label: L('重置参数', 'Reset Settings'), action: () => update((l) => resetLayerParams(l)) },
               { label: L('复制图层', 'Duplicate Layer'), action: () => doc.duplicateLayer(layer.id) },
               'sep',
@@ -131,8 +139,64 @@ function LayerInspector({ layer }: { layer: AdjustmentLayer }) {
       <div className="hairline-h" />
       <div className="scroll-y" style={{ flex: 1, minHeight: 0 }}>
         <div style={{ opacity: layer.visible ? 1 : 0.45, transition: 'opacity 0.2s ease-out' }}>{panelFor(layer, setParams)}</div>
+        <EmbeddedBasicSection />
       </div>
     </>
+  )
+}
+
+const BASIC_EXPANDED_KEY = 'lumen.inspector.basicExpanded'
+
+function EmbeddedBasicSection() {
+  const basic = useDoc((d) => d.state.basic)
+  const modified = !basicIsDefault(basic)
+  const [expanded, setExpanded] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(BASIC_EXPANDED_KEY)
+      return saved == null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+
+  const toggle = () => {
+    const next = !expanded
+    setExpanded(next)
+    try {
+      localStorage.setItem(BASIC_EXPANDED_KEY, next ? '1' : '0')
+    } catch {}
+  }
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="hairline-h" />
+      <div
+        onClick={toggle}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px',
+          cursor: 'pointer', userSelect: 'none',
+        }}
+      >
+        <Icon name={expanded ? 'chevron.down' : 'chevron.right'} size={11} style={{ color: 'var(--text3)' }} />
+        <Icon name="slider.horizontal.3" size={13} weight="light" style={{ color: 'var(--text2)' }} />
+        <span style={{ fontSize: 13, fontWeight: 600 }}>{L('基础调整', 'Basic')}</span>
+        {modified && (
+          <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--text)', flex: 'none' }} />
+        )}
+        <span style={{ flex: 1 }} />
+        <span onClick={(e) => e.stopPropagation()}>
+          <BareIcon
+            icon="arrow.counterclockwise"
+            size={24}
+            iconSize={11.5}
+            disabled={!modified}
+            onClick={() => doc.resetBasic()}
+            help={L('恢复全部基础调整', 'Reset all basic adjustments')}
+          />
+        </span>
+      </div>
+      {expanded && <BasicPanel basic={basic} />}
+    </div>
   )
 }
 

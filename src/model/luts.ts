@@ -103,6 +103,17 @@ class LutLibrary {
     this.emit()
   }
 
+  async toggleFavorite(id: string): Promise<UserLutEntry | null> {
+    const updated = await P.lutStore.toggleFavorite(id)
+    this.entries = this.entries.map((e) => (e.id === id ? updated : e))
+    this.emit()
+    return updated
+  }
+
+  async exportFavorites(destDir: string): Promise<string[]> {
+    return await P.lutStore.exportFavorites(destDir)
+  }
+
   async openDir(): Promise<string | null> {
     return await P.lutStore.openDir()
   }

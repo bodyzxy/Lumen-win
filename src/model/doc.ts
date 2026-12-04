@@ -1018,20 +1018,38 @@ export class EditDocument {
   // MARK: - LUT 文件与胶片 LUT 库
 
   async chooseLUT(id: string) {
+    await this.replaceLayerLut(id)
+  }
+
+  /** 为指定图层导入并更换 .cube 文件，同时入库到左侧「胶片 LUT」列表 */
+  async replaceLayerLut(layerId: string) {
     const f = await P.pickFile(['cube'], L('选择一个 .cube 格式的 LUT 文件', 'Choose a .cube LUT file'))
     if (!f) return
-    try {
-      const cube = parseCube(await P.readText(f))
-      const key = f.path ?? `browser:${f.name}:${uuid()}`
-      this.renderer?.setLUT(key, cube)
-      const name = P.baseName(f.name)
-      this.updateLayer(id, (l) => ({ ...l, name, params: { ...l.params, lut: { ...l.params.lut, path: key, displayName: name } } }))
-    } catch (e: any) {
-      const msg = e?.message === 'unsupported1D'
-        ? L('暂不支持 1D .cube LUT，请选择 3D .cube 文件', '1D .cube LUTs are not supported yet — please choose a 3D .cube file')
-        : L('这个 LUT 文件读不了，请确认是 3D .cube 格式', "Couldn't read this LUT. Make sure it's a 3D .cube file")
-      this.showToast(msg)
+    const { result, cubes } = await lutLibrary.importFiles([f])
+    for (const [path, cube] of cubes) {
+      this.renderer?.setLUT(path, cube)
     }
+    const entry = result.imported[0]
+    if (!entry) {
+      const has1D = result.failed.some((x) => x.reason === 'unsupported1D')
+      this.showToast(
+        has1D
+          ? L('暂不支持 1D .cube LUT，请选择 3D .cube 文件', '1D .cube LUTs are not supported yet — please choose a 3D .cube file')
+          : L('这个 LUT 文件读不了，请确认是 3D .cube 格式', "Couldn't read this LUT. Make sure it's a 3D .cube file"),
+      )
+      return
+    }
+    if (this.active) this.renderPresetThumbnails(this.active)
+    const path = userLutPath(entry.id)
+    this.updateLayer(layerId, (l) => ({
+      ...l,
+      name: entry.name,
+      visible: true,
+      params: { ...l.params, lut: { ...l.params.lut, path, displayName: entry.name } },
+    }))
+    this.sweepToken++
+    this.showToast(L(`已导入并更换为「${entry.name}」`, `Imported & replaced with “${entry.name}”`))
+    this.emit()
   }
 
   async selectLibraryLUT(layerId: string, entry: UserLutEntry) {
@@ -1163,6 +1181,38 @@ export class EditDocument {
     if (!this.activeLutPaths().has(key)) this.renderer?.unloadLUT(key)
     this.showToast(L(`已移除「${entry.name}」`, `Removed “${entry.name}”`))
     this.emit()
+  }
+
+  async toggleUserLutFavorite(entry: UserLutEntry) {
+    try {
+      await lutLibrary.toggleFavorite(entry.id)
+    } catch (e: any) {
+      this.showToast(L(`操作失败：${e?.message ?? e}`, `Failed: ${e?.message ?? e}`))
+    }
+  }
+
+  async exportFavoriteLuts() {
+    const favs = lutLibrary.getSnapshot().filter((e) => e.isFavorite)
+    if (!favs.length) {
+      this.showToast(L('还没有收藏的胶片 LUT', 'No favorite film LUTs yet'))
+      return
+    }
+    let dir = ''
+    if (P.isTauri) {
+      const picked = await P.pickDirectory(L('选择导出收藏 LUT 的文件夹', 'Choose Folder to Export Favorite LUTs'))
+      if (!picked) return
+      dir = picked
+    }
+    try {
+      const files = await lutLibrary.exportFavorites(dir)
+      if (!files.length) {
+        this.showToast(L('没有可导出的收藏 LUT', 'No favorite LUTs to export'))
+        return
+      }
+      this.showToast(L(`已导出 ${files.length} 个收藏 LUT`, `Exported ${files.length} favorite LUT${files.length === 1 ? '' : 's'}`))
+    } catch (e: any) {
+      this.showToast(L(`导出失败：${e?.message ?? e}`, `Export failed: ${e?.message ?? e}`))
+    }
   }
 
   async refreshLutLibrary() {
